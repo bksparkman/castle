@@ -6,3 +6,14 @@ solution_animation.plt
 
 *.dat
 *.plt
+
+src/*.log
+src/*.png
+!src/sod_density.png
+!src/sod_u_P.png
+!src/ramp_pressure.png
+!src/ramp_mach_pressure.png
+!src/ramp_limiter_comparison.png
+!src/cyl_pressure.png
+!src/plate_cf.png
+!src/tg_ke.png
