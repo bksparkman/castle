@@ -1,6 +1,6 @@
-module MUSCL_reconstruction
+module recon_muscl
     use grid_io
-    use gradient_lsq
+    use grad_lsq
     implicit none
 
 contains
@@ -54,18 +54,18 @@ contains
     ! limiters.) phi(1) = 1 recovers the unlimited second-order
     ! upwind-biased scheme, so lim = 0 is unaffected by the pairing.
     !
-    ! The Ug argument supplies the boundary-face right state (BC ghost);
+    ! The BigU_ghost argument supplies the boundary-face right state (BC ghost);
     ! boundary faces stay first-order on the left side.
     !===============================================================
-    subroutine MUSCL_reconstruct(U, Ug, ugrid, face, fconn, lsq, UL, UR, &
+    subroutine MUSCL_reconstruct(BigU, BigU_ghost, ugrid, face, fconn, lsq, UL, UR, &
                                   limiter_type, muscl_order)
         implicit none
         type(grid_t),   intent(in) :: ugrid
         type(face_t),    intent(in) :: face
         type(face_conn_t),    intent(in) :: fconn
-        type(LSQGradType), intent(in) :: lsq
-        real(8), intent(in)  :: U(ne, ugrid%nel)
-        real(8), intent(in)  :: Ug(ne, ugrid%nff)
+        type(grad_work_t), intent(in) :: lsq
+        real(8), intent(in)  :: BigU(ne, ugrid%nel)
+        real(8), intent(in)  :: BigU_ghost(ne, ugrid%nff)
         real(8), intent(out) :: UL(ne, ugrid%nff), UR(ne, ugrid%nff)
         integer, intent(in)  :: limiter_type
         integer, intent(in)  :: muscl_order
@@ -96,16 +96,16 @@ contains
         ! eliminating the "P < 0 -> sqrt(-) -> NaN" blow-up.
         !==============================================================
         do i = 1, nel
-            W(1,i) = U(1,i)
-            if (U(1,i) > rho_floor) then
-                W(2,i) = U(2,i) / U(1,i)
-                W(3,i) = U(3,i) / U(1,i)
+            W(1,i) = BigU(1,i)
+            if (BigU(1,i) > rho_floor) then
+                W(2,i) = BigU(2,i) / BigU(1,i)
+                W(3,i) = BigU(3,i) / BigU(1,i)
             else
                 W(2,i) = 0.0d0
                 W(3,i) = 0.0d0
             end if
             W(4,i) = (gamma_loc - 1.0d0) * &
-                     (U(4,i) - 0.5d0*U(1,i)*(W(2,i)**2 + W(3,i)**2))
+                     (BigU(4,i) - 0.5d0*BigU(1,i)*(W(2,i)**2 + W(3,i)**2))
             W(4,i) = max(W(4,i), P_floor)
         end do
 
@@ -135,7 +135,7 @@ contains
                     call prim2cons(W(:,CR), UR(:,i), gamma_loc)
                 else
                     call prim2cons(W(:,CL), UL(:,i), gamma_loc)
-                    UR(:,i) = Ug(:,i)
+                    UR(:,i) = BigU_ghost(:,i)
                 end if
                 cycle
             end if
@@ -145,7 +145,7 @@ contains
             !-----------------------------------------------------------
             if (face%ftype(i) /= 0 .or. CR < 1) then
                 call prim2cons(W(:,CL), UL(:,i), gamma_loc)
-                UR(:,i) = Ug(:,i)
+                UR(:,i) = BigU_ghost(:,i)
                 cycle
             end if
 
@@ -201,7 +201,7 @@ contains
     end subroutine MUSCL_reconstruct
 
     !===============================================================
-    ! Convert primitive W=[rho,u,v,P] -> conserved U=[rho,rhou,rhov,E]
+    ! Convert primitive W=[rho,u,v,P] -> conserved BigU=[rho,rhou,rhov,E]
     !===============================================================
     subroutine prim2cons(W, U_out, gam)
         implicit none
@@ -240,4 +240,4 @@ contains
 
     end subroutine limiter
 
-end module MUSCL_reconstruction
+end module recon_muscl

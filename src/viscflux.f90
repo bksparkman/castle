@@ -51,7 +51,7 @@
 !======================================================================
 module flux_viscous
     use grid_io
-    use gradient_lsq
+    use grad_lsq
     implicit none
 
 contains
@@ -251,7 +251,7 @@ contains
         type(grid_t),   intent(in)  :: ugrid
         type(face_t),    intent(in)  :: face
         type(face_conn_t),    intent(in)  :: fconn
-        type(LSQGradType), intent(in)  :: lsq
+        type(grad_work_t), intent(in)  :: lsq
         real(8), intent(in)  :: BigU(ne, ugrid%nel), BigU_ghost(ne, ugrid%nff)
         real(8), intent(in)  :: gamma, mu0, Pr
         integer, intent(in)  :: visc_law, imode

@@ -25,20 +25,20 @@
 !     call lsq_grad_setup(ugrid, face, fconn, lsq)   ! once, after grid
 !     call lsq_grad_scalar(ugrid, face, fconn, lsq, f, grad)  ! per field
 !======================================================================
-module gradient_lsq
+module grad_lsq
     use grid_io
     implicit none
 
     ! Spatial dimensions of the gradient (3D: 3, plus dz terms below).
     integer, parameter, public :: ngdim = 2
 
-    type :: LSQGradType
+    type :: grad_work_t
         ! Per-face weighted centroid deltas w*dx, w*dy (zero on boundary
         ! faces, which never enter the stencil).
         real(8), allocatable :: wdx(:), wdy(:)
         ! Per-cell inverse of the symmetric 2x2 normal matrix.
         real(8), allocatable :: ixx(:), ixy(:), iyy(:)
-    end type LSQGradType
+    end type grad_work_t
 
 contains
 
@@ -50,7 +50,7 @@ contains
         type(grid_t),   intent(in)  :: ugrid
         type(face_t),    intent(in)  :: face
         type(face_conn_t),    intent(in)  :: fconn
-        type(LSQGradType), intent(out) :: lsq
+        type(grad_work_t), intent(out) :: lsq
 
         real(8), allocatable :: sxx(:), sxy(:), syy(:)
         integer :: k, c, CL, CR
@@ -123,7 +123,7 @@ contains
         type(grid_t),   intent(in)  :: ugrid
         type(face_t),    intent(in)  :: face
         type(face_conn_t),    intent(in)  :: fconn
-        type(LSQGradType), intent(in)  :: lsq
+        type(grad_work_t), intent(in)  :: lsq
         real(8),           intent(in)  :: f(ugrid%nel)
         real(8),           intent(out) :: grad(ngdim, ugrid%nel)
 
@@ -157,4 +157,4 @@ contains
         deallocate(rx, ry)
     end subroutine lsq_grad_scalar
 
-end module gradient_lsq
+end module grad_lsq

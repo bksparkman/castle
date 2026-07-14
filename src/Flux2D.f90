@@ -1,7 +1,7 @@
 module flux_inviscid
     use grid_io            ! <-- gives grid_t, face_t, face_conn_t
-    use gradient_lsq      ! <-- LSQGradType (MUSCL slopes)
-    use MUSCL_reconstruction
+    use grad_lsq           ! <-- grad_work_t (MUSCL slopes)
+    use recon_muscl
     use initial_cond
     implicit none
 
@@ -380,7 +380,7 @@ module flux_inviscid
         type(grid_t), intent(in) :: ugrid
         type(face_t), intent(in)  :: face
         type(face_conn_t), intent(in)  :: fconn
-        type(LSQGradType), intent(in) :: lsq
+        type(grad_work_t), intent(in) :: lsq
         real(8), intent(inout)      :: BigU(ne, ugrid%nel)
         real(8), intent(in)         :: gamma, M, BigU_ghost(ne, ugrid%nff)
         real(8), intent(in), optional :: eps0_in
