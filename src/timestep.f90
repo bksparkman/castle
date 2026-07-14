@@ -64,16 +64,10 @@ module timestep
             CR = fconn%CR(i)
 
             ! All faces have a left cell. Not all faces have a right cell.
-            ! The flux F is defined with the outward normal of CL, so:
-            !   CL loses what CL's outward normal says it loses  (+/- by zone)
-            !   CR gains/loses the opposite (its outward normal is opposite to CL's)
-            if (face%zn(i) == 0 .or. face%zn(i) == 2 .or. face%zn(i) == 4) then
-                deltaU(:,CL) = deltaU(:,CL) - F(:,i)
-                if (CR .gt. 0) deltaU(:,CR) = deltaU(:,CR) + F(:,i)
-            else
-                deltaU(:,CL) = deltaU(:,CL) + F(:,i)
-                if (CR .gt. 0) deltaU(:,CR) = deltaU(:,CR) - F(:,i)
-            end if
+            ! Every face normal points from CL toward CR (outward at
+            ! boundaries), so F leaves CL and enters CR — no zone cases.
+            deltaU(:,CL) = deltaU(:,CL) - F(:,i)
+            if (CR .gt. 0) deltaU(:,CR) = deltaU(:,CR) + F(:,i)
         end do
 
             ! do i = 1, min(10, nc)

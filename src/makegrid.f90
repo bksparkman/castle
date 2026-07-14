@@ -628,6 +628,15 @@ contains
                 nx_i(i,j) =  dy_i(i,j)/S_i(i,j)
                 ny_i(i,j) = -dx_i(i,j)/S_i(i,j)
 
+                ! Convention: the face normal points from CL toward CR.
+                ! (dy,-dx) points in the +i direction, which is CL->CR for
+                ! interior faces, but at i=1 the only cell (CL) is on the
+                ! +i side, so flip to keep the normal outward (CL -> ghost).
+                if (i == 1) then
+                    nx_i(i,j) = -nx_i(i,j)
+                    ny_i(i,j) = -ny_i(i,j)
+                end if
+
                 fcx_i(i,j) = 0.5d0*(grid%x(i,j) + grid%x(i,j+1))
                 fcy_i(i,j) = 0.5d0*(grid%y(i,j) + grid%y(i,j+1))
             end do
@@ -642,6 +651,14 @@ contains
 
                 nx_j(i,j) = -dy_j(i,j)/S_j(i,j)
                 ny_j(i,j) =  dx_j(i,j)/S_j(i,j)
+
+                ! Same convention as i-faces: (-dy,dx) points in +j (CL->CR
+                ! for interior faces), but at j=1 the only cell (CL) is on
+                ! the +j side, so flip to keep the normal outward.
+                if (j == 1) then
+                    nx_j(i,j) = -nx_j(i,j)
+                    ny_j(i,j) = -ny_j(i,j)
+                end if
 
                 fcx_j(i,j) = 0.5d0*(grid%x(i,j) + grid%x(i+1,j))
                 fcy_j(i,j) = 0.5d0*(grid%y(i,j) + grid%y(i+1,j))
@@ -688,14 +705,6 @@ contains
         end do
         ugrid%nif = k
         ugrid%ng  = numface - k
-
-        !--- Flip normals for left/bottom boundaries so they are outward pointing
-        do i = 1, numface
-            if (face%zn(i) == 1 .or. face%zn(i) == 3) then
-                face%nx(i) = face%nx(i)
-                face%ny(i) = face%ny(i)
-            end if
-        end do
 
         !==============================================================
         ! Sort faces: interior (zn=0) first, then by ascending zn

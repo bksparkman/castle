@@ -252,19 +252,7 @@ contains
             ! Compute gradient in normal direction
             !------------------------------------------------------------
             dW_dn(:) = (W_R(:) - W_L(:)) / dn
-            
-            ! >>> CHANGED: for zones 1 and 3 the stored face normal points
-            ! INWARD (toward CL), so the ghost lies on the -n side of the face.
-            ! (W_ghost - W_CL)/dn therefore gives the gradient in the -n
-            ! direction; negate to get the physical gradient in the +n direction.
-            ! Zones 2, 4 and all interior faces have the ghost/CR on the +n
-            ! side and are correct as-is.
-            ! Without this fix the wall drag acts in the wrong direction:
-            ! the boundary layer accelerates instead of decelerates.
-            if (face%zn(i) == 1 .or. face%zn(i) == 3) then
-                dW_dn(:) = -dW_dn(:)
-            end if
-            
+
             ! Track max gradients
             do k = 1, 4
                 max_dW(k) = max(max_dW(k), abs(dW_dn(k)))
