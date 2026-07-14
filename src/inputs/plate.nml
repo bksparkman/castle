@@ -20,18 +20,18 @@
 ! artificial diffusion straight across the layer).
 &grid_nml
   gridflag = 4
-  Nx = 100, Ny = 80
+  Nx = 200, Ny = 120
   Lx = 0.5, Ly = 0.15
   dy1 = 2.0e-5
 /
 &solver_nml
   probflag = 3
-  tflag = 2, imeth = 2, kmax_imp = 4
+  tflag = 3, imeth = 2, kmax_imp = 4
   iuem = 0
   ivisc = 2
   eps0 = 0.02
-  nstop = 3000, nplot = 1000
-  CFL = 1.0, CFL_max = 1000.0, CFL_growth = 1.2
+  nstop = 50000, nplot = 500
+  CFL = .75
   t_end = -1.0
 /
 &flow_nml
