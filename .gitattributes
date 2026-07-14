@@ -1,0 +1,6 @@
+*.f90 text eol=lf
+*.f95 text eol=lf
+*.nml text eol=lf
+*.sh  text eol=lf
+*.py  text eol=lf
+*.md  text eol=lf
