@@ -1,0 +1,23 @@
+! Same 2D Sod grid as sod_2d.nml but the whole domain (grid, diaphragm,
+! flow axis) rigidly rotated by an arbitrary 27.5 degrees. The solution
+! in the rotated tube frame must match the unrotated run -- this is the
+! face-normal sign check.
+&grid_nml
+  gridflag = 1
+  Nx = 200, Ny = 50
+  Lx = 1.0, Ly = 0.25
+  rot_angle = 27.5
+/
+&solver_nml
+  probflag = 0
+  tflag = 1, iuem = 0
+  nstop = 20000, nplot = 200
+  CFL = 0.8
+  t_end = 0.2
+/
+&flow_nml
+  gamma = 1.4
+  rhoL = 1.0,   uL = 0.0, PL = 1.0
+  rhoR = 0.125, uR = 0.0, PR = 0.1
+  xsplit = 0.5
+/

@@ -1,0 +1,21 @@
+! Sod shock tube, collapsed to 1D: 400 x 1 cells, all-wall boundaries
+! (waves never reach the ends before t_end). Nondimensional Sod states.
+&grid_nml
+  gridflag = 1
+  Nx = 400, Ny = 1
+  Lx = 1.0, Ly = 0.0025
+  rot_angle = 0.0
+/
+&solver_nml
+  probflag = 0
+  tflag = 1, iuem = 0
+  nstop = 20000, nplot = 200
+  CFL = 0.8
+  t_end = 0.2
+/
+&flow_nml
+  gamma = 1.4
+  rhoL = 1.0,   uL = 0.0, PL = 1.0
+  rhoR = 0.125, uR = 0.0, PR = 0.1
+  xsplit = 0.5
+/

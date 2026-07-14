@@ -10,6 +10,7 @@ $Target = "fvm_solver.exe"
 
 # Order matters: each file only after the modules it "use"s.
 #   makegrid      -> (no deps)
+#   input_params  -> (no deps)
 #   initial_cond  -> makegrid
 #   muscl         -> makegrid
 #   Flux2D        -> makegrid, muscl, initial_cond
@@ -18,6 +19,7 @@ $Target = "fvm_solver.exe"
 #   main          -> all of the above
 $Sources = @(
     "makegrid.f90",
+    "input_params.f90",
     "initial_cond.f90",
     "muscl.f90",
     "Flux2D.f90",

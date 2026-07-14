@@ -5,43 +5,55 @@ module timestep
 
     contains
 
-    subroutine compute_timestep(dx, CFL, gamma, U, dt, ugrid)
+    ! Global explicit time step from the face-based spectral radius:
+    !   dt = CFL * min over cells of  vol / sum over faces (|u.n| + c)*Sf
+    ! (the previous version used min(vol) -- an AREA -- as a length scale,
+    ! so the "CFL" input was not actually a CFL). Face loop, so this stays
+    ! dimension-agnostic.
+    subroutine compute_timestep(CFL, gamma, U, dt, ugrid, face, fconn)
         type(UGridType), intent(in) :: ugrid
-        real(8), intent(in)         :: dx, CFL, gamma, U(neq,ugrid%nc)
+        type(FaceType), intent(in)  :: face
+        type(FaceConn), intent(in)  :: fconn
+        real(8), intent(in)         :: CFL, gamma, U(neq,ugrid%nc)
         real(8), intent(out)        :: dt
-        real(8)                     :: my_denom
-        real(8)                     :: r(ugrid%nc), uvel(ugrid%nc), vvel(ugrid%nc), velmag(ugrid%nc)
-        real(8)                     :: denom(ugrid%nc), E(ugrid%nc), P(ugrid%nc), c(ugrid%nc)
-        integer                     :: i
+        real(8)                     :: r, velmag2, P
+        real(8)                     :: uvel(ugrid%nc), vvel(ugrid%nc), c(ugrid%nc)
+        real(8)                     :: lamsum(ugrid%nc), lam, lamL, lamR
+        integer                     :: i, CL, CR
 
-        my_denom = 0.0d0
         do i = 1, ugrid%nc
-            r(i) = U(1,i)
-            if (r(i) <= 0.0d0) then
-                print *, 'ERROR: nonpositive density in cell', i, 'rho=', r(i)
+            r = U(1,i)
+            if (r <= 0.0d0) then
+                print *, 'ERROR: nonpositive density in cell', i, 'rho=', r
                 stop
             end if
-            uvel(i) = U(2,i) / r(i)
-            vvel(i) = U(3,i) / r(i)
-            velmag(i) = sqrt(uvel(i)**2 + vvel(i)**2)
-
-            E(i) = U(4,i)                ! <-- CORRECT index
-            P(i) = (gamma - 1.0d0) * (E(i) - 0.5d0 * r(i) * velmag(i)**2)
-            if (P(i) <= 0.0d0) then
-                print *, 'ERROR: nonpositive pressure in cell', i, 'P=', P(i)
+            uvel(i) = U(2,i) / r
+            vvel(i) = U(3,i) / r
+            velmag2 = uvel(i)**2 + vvel(i)**2
+            P = (gamma - 1.0d0) * (U(4,i) - 0.5d0 * r * velmag2)
+            if (P <= 0.0d0) then
+                print *, 'ERROR: nonpositive pressure in cell', i, 'P=', P
                 stop
             end if
-            c(i) = sqrt(gamma * P(i) / r(i))
-            denom(i) = abs(velmag(i)) + c(i)
-            my_denom = max(my_denom, denom(i))
+            c(i) = sqrt(gamma * P / r)
         end do
 
-        if (my_denom <= 0.0d0) then
-            print *, 'ERROR: my_denom <= 0, aborting'
-            stop
-        end if
+        lamsum(:) = 0.0d0
+        do i = 1, ugrid%nf
+            CL = fconn%CL(i)
+            CR = fconn%CR(i)
+            lamL = abs(uvel(CL)*face%nx(i) + vvel(CL)*face%ny(i)) + c(CL)
+            if (CR > 0) then
+                lamR = abs(uvel(CR)*face%nx(i) + vvel(CR)*face%ny(i)) + c(CR)
+                lam  = max(lamL, lamR)
+                lamsum(CR) = lamsum(CR) + lam * face%Sf(i)
+            else
+                lam = lamL
+            end if
+            lamsum(CL) = lamsum(CL) + lam * face%Sf(i)
+        end do
 
-        dt = CFL * dx / my_denom
+        dt = CFL * minval(ugrid%vol(:) / lamsum(:))
     end subroutine
 
     ! Returns Flux*Area

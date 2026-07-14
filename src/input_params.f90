@@ -1,30 +1,33 @@
 module input_params
     implicit none
-    
+
     type GridParams
         integer :: gridflag = 2
-        integer :: Nx       = 50
-        integer :: Ny       = 25
+        integer :: Nx       = 101
+        integer :: Ny       = 51
         real(8) :: Lx       = 1.0d0
         real(8) :: Ly       = 0.25d0
         real(8) :: rampangle= 15.0d0
         real(8) :: Rcyl     = 0.1d0
         real(8) :: Rox      = 0.25d0
         real(8) :: Roy      = 0.4d0
-        real(8) :: theta    = 190.0d0
-        real(8) :: stretchFactor=1.0d0
+        real(8) :: theta_cyl= 175.0d0
+        real(8) :: stretchFactor = 1.0d0
+        real(8) :: dy1      = 1.0d-4
+        real(8) :: rot_angle= 0.0d0     ! rigid rotation of the whole grid about the origin (degrees)
     end type GridParams
 
     type SolverParams
         integer :: probflag = 1
-        integer :: tflag    = 2
+        integer :: tflag    = 1
         integer :: iuem     = 0
-        integer :: lim      = 1
-        integer :: iflux    = 2
+        integer :: lim      = 2
+        integer :: iflux    = 1
+        integer :: ivisc    = 0
         integer :: nstop    = 50000
         integer :: nplot    = 500
-        real(8) :: time     = 0.0d0
-        real(8) :: CFL      = 15.0d0
+        real(8) :: CFL      = 0.8d0
+        real(8) :: t_end    = -1.0d0    ! > 0: unsteady run, stop exactly at t_end (Sod)
     end type SolverParams
 
     type FlowParams
@@ -32,9 +35,18 @@ module input_params
         real(8) :: gamma    = 1.4d0
         real(8) :: r0       = 0.1d0
         real(8) :: P0       = 1.0d5
-        real(8) :: T0       = P0 / (r0 * 287.0d0)
+        real(8) :: T0       = 0.0d0     ! derived in read_input: P0/(r0*287)
+        ! Riemann-problem (Sod) states, used when probflag == 0.
+        ! Left/right of a diaphragm at xsplit measured along the (possibly
+        ! rotated) tube axis; velocities are along the tube axis.
+        real(8) :: rhoL     = 1.0d0
+        real(8) :: uL       = 0.0d0
+        real(8) :: PL       = 1.0d0
+        real(8) :: rhoR     = 0.125d0
+        real(8) :: uR       = 0.0d0
+        real(8) :: PR       = 0.1d0
+        real(8) :: xsplit   = 0.5d0
     end type FlowParams
-
 
 !======================================================
 ! Explanations for Grid Parameters
@@ -42,51 +54,127 @@ module input_params
 ! gridflag : 1 for rectangular, uniform grid
 !            2 for Ramp
 !            3 for Cylinder
+!            4 for Flat plate
 ! Nx, Ny   : Number of cells in x and y directions
 ! Lx, Ly   : Domain length in x and y directions
 ! rampangle: Angle of the ramp (degrees)
 ! Rcyl     : Radius of the cylinder
-! Rox, Roy : x and y offsets of the cylinder center
-! theta    : Angular extent of the cylinder (degrees)
+! Rox, Roy : Outer ellipse semi-axes of the cylinder grid
+! theta_cyl: Angular extent of the cylinder grid (degrees)
 ! stretchFactor: Grid stretching factor around the cylinder
+! dy1      : First wall-normal cell height (flat plate)
+! rot_angle: Rigid rotation of the generated grid about the
+!            origin, degrees. The Sod initial condition and the
+!            exact-solution comparison rotate with it.
 !======================================================
 
 !======================================================
 ! Explanations for Solver Parameters
 !======================================================
-! probflag : 0 for SS
+! probflag : 0 for Sod shock tube
 !            1 for Ramp
 !            2 for Cylinder
+!            3 for Flat plate
 
-! tflag    : 1 for Explicit
+! tflag    : 1 for Explicit (forward Euler)
 !            2 for Implicit
+!            3 for SSP-RK3
 
 ! iuem     : 0 for Standard MSW1
 !            1 for MSW1 with MUSCL
 
-! lim      : 0=none
-!            1=minmod
-!            2=vanLeer
-!            3=superbee
+! lim      : 0=none, 1=minmod, 2=vanLeer, 3=superbee
 
-! iflux    : 1=first-order
-!            2=second-order
+! iflux    : 1=first-order, 2=second-order (MUSCL path only)
 
-! nstop    : Number of iterations to run
+! ivisc    : 0=inviscid, 1=viscous (flat plate; not wired yet)
+
+! nstop    : Maximum number of iterations
 ! nplot    : Write output every nplot iterations
-! time     : Initial time
-! CFL      : CFL number for time step calculation
+! CFL      : CFL number (true CFL w.r.t. face spectral radii)
+! t_end    : If > 0, run time-accurately and stop at t = t_end
+!            (final dt is clamped to land on it exactly);
+!            if <= 0, run to steady state / nstop.
 !======================================================
 
-!======================================================
-! Explanations for Flow Parameters
-!======================================================
-! M        : Freestream Mach number
-! gamma    : Ratio of specific heats
-! r0       : Freestream density
-! P0       : Freestream pressure
-! T0       : Freestream temperature
-!======================================================
+contains
 
+    !----------------------------------------------------------------
+    ! Read the three namelists from the file named on the command
+    ! line (argument 1). No argument -> keep the defaults above.
+    ! Each namelist group is optional in the file.
+    !----------------------------------------------------------------
+    subroutine read_input(gp, sp, fp)
+        type(GridParams),   intent(inout) :: gp
+        type(SolverParams), intent(inout) :: sp
+        type(FlowParams),   intent(inout) :: fp
+
+        character(len=256) :: fname
+        integer :: ios, iu
+
+        ! Local mirrors of the type components (namelists of plain
+        ! variables are more portable than derived-type namelists).
+        integer :: gridflag, Nx, Ny
+        real(8) :: Lx, Ly, rampangle, Rcyl, Rox, Roy, theta_cyl, stretchFactor, dy1, rot_angle
+        integer :: probflag, tflag, iuem, lim, iflux, ivisc, nstop, nplot
+        real(8) :: CFL, t_end
+        real(8) :: M, gamma, r0, P0
+        real(8) :: rhoL, uL, PL, rhoR, uR, PR, xsplit
+
+        namelist /grid_nml/   gridflag, Nx, Ny, Lx, Ly, rampangle, Rcyl, Rox, Roy, &
+                              theta_cyl, stretchFactor, dy1, rot_angle
+        namelist /solver_nml/ probflag, tflag, iuem, lim, iflux, ivisc, nstop, nplot, CFL, t_end
+        namelist /flow_nml/   M, gamma, r0, P0, rhoL, uL, PL, rhoR, uR, PR, xsplit
+
+        ! Seed the locals with the current (default) values
+        gridflag = gp%gridflag; Nx = gp%Nx; Ny = gp%Ny
+        Lx = gp%Lx; Ly = gp%Ly; rampangle = gp%rampangle
+        Rcyl = gp%Rcyl; Rox = gp%Rox; Roy = gp%Roy
+        theta_cyl = gp%theta_cyl; stretchFactor = gp%stretchFactor
+        dy1 = gp%dy1; rot_angle = gp%rot_angle
+
+        probflag = sp%probflag; tflag = sp%tflag; iuem = sp%iuem
+        lim = sp%lim; iflux = sp%iflux; ivisc = sp%ivisc
+        nstop = sp%nstop; nplot = sp%nplot; CFL = sp%CFL; t_end = sp%t_end
+
+        M = fp%M; gamma = fp%gamma; r0 = fp%r0; P0 = fp%P0
+        rhoL = fp%rhoL; uL = fp%uL; PL = fp%PL
+        rhoR = fp%rhoR; uR = fp%uR; PR = fp%PR; xsplit = fp%xsplit
+
+        call get_command_argument(1, fname)
+        if (len_trim(fname) > 0) then
+            open(newunit=iu, file=trim(fname), status='old', action='read', iostat=ios)
+            if (ios /= 0) then
+                print *, 'ERROR: cannot open input file "', trim(fname), '"'
+                stop 1
+            end if
+            read(iu, nml=grid_nml, iostat=ios)
+            rewind(iu)
+            read(iu, nml=solver_nml, iostat=ios)
+            rewind(iu)
+            read(iu, nml=flow_nml, iostat=ios)
+            close(iu)
+            print *, 'Input read from ', trim(fname)
+        else
+            print *, 'No input file given, using built-in defaults (ramp case)'
+        end if
+
+        ! Copy back
+        gp%gridflag = gridflag; gp%Nx = Nx; gp%Ny = Ny
+        gp%Lx = Lx; gp%Ly = Ly; gp%rampangle = rampangle
+        gp%Rcyl = Rcyl; gp%Rox = Rox; gp%Roy = Roy
+        gp%theta_cyl = theta_cyl; gp%stretchFactor = stretchFactor
+        gp%dy1 = dy1; gp%rot_angle = rot_angle
+
+        sp%probflag = probflag; sp%tflag = tflag; sp%iuem = iuem
+        sp%lim = lim; sp%iflux = iflux; sp%ivisc = ivisc
+        sp%nstop = nstop; sp%nplot = nplot; sp%CFL = CFL; sp%t_end = t_end
+
+        fp%M = M; fp%gamma = gamma; fp%r0 = r0; fp%P0 = P0
+        fp%T0 = P0 / (r0 * 287.0d0)
+        fp%rhoL = rhoL; fp%uL = uL; fp%PL = PL
+        fp%rhoR = rhoR; fp%uR = uR; fp%PR = PR; fp%xsplit = xsplit
+
+    end subroutine read_input
 
 end module input_params

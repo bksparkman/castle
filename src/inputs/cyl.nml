@@ -1,0 +1,20 @@
+! M5 cylinder bow shock, explicit first-order MSW1.
+&grid_nml
+  gridflag = 3
+  Nx = 101, Ny = 51
+  Rcyl = 0.1, Rox = 0.25, Roy = 0.4
+  theta_cyl = 175.0
+/
+&solver_nml
+  probflag = 2
+  tflag = 1, iuem = 0
+  nstop = 50000, nplot = 1000
+  CFL = 0.8
+  t_end = -1.0
+/
+&flow_nml
+  M = 5.0
+  gamma = 1.4
+  r0 = 0.1
+  P0 = 1.0e5
+/

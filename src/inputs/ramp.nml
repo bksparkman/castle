@@ -1,0 +1,20 @@
+! M2.5 15-degree compression ramp, explicit first-order MSW1.
+&grid_nml
+  gridflag = 2
+  Nx = 101, Ny = 51
+  Lx = 1.0, Ly = 0.25
+  rampangle = 15.0
+/
+&solver_nml
+  probflag = 1
+  tflag = 1, iuem = 0
+  nstop = 50000, nplot = 1000
+  CFL = 0.8
+  t_end = -1.0
+/
+&flow_nml
+  M = 2.5
+  gamma = 1.4
+  r0 = 0.1
+  P0 = 1.0e5
+/
