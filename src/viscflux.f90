@@ -1,355 +1,246 @@
-!================================================================
-! THIN-LAYER NAVIER-STOKES WITH DEBUGGING (fixed)
-!================================================================
+!======================================================================
+! Viscous face fluxes (Stage 6), rebuilt from the M/N Jacobian
+! formulation of the hypersonic-CFD chapter (Candler, Subbareddy,
+! Nompelis; Eq. 53) / Wright-Candler-Bose (L, N viscous Jacobians).
+!
+! The 2D viscous flux vectors are linear in the gradients of the
+! primitive vector W = (rho, u, v, T):
+!
+!     Fv_x = Mxx dW/dx + Mxy dW/dy
+!     Fv_y = Myx dW/dx + Myy dW/dy
+!
+! where the M matrices carry the transport coefficients and the
+! face velocity (for the stress work terms). The face flux is the
+! normal contraction
+!
+!     Fv_n = Fv_x nx + Fv_y ny .
+!
+! Face gradients come from the Stage 5 weighted least-squares cell
+! gradients with a deferred (face-normal) correction: the component
+! of the averaged cell gradient along the cell-center-to-cell-center
+! direction e is replaced by the compact two-point difference,
+!
+!     grad_f = gbar + [ (W_R - W_L)/ds - gbar.e ] e ,
+!
+! which keeps the compact coupling (no odd-even decoupling) and is
+! exact for linear W on arbitrary (skewed, stretched) faces. This is
+! the correction the chapter recommends for viscous terms on
+! stretched grids (Kim et al.).
+!
+! Modes (imode = SolverParams%ivisc):
+!   1 = thin-layer: the face gradient is projected onto the face
+!       normal first, so the contraction reduces to  M'(n) dW/dn
+!       with M' = Mxx nx^2 + (Mxy+Myx) nx ny + Myy ny^2.
+!   2 = full Navier-Stokes: the full face gradient is used.
+! Both share one code path; only the gradient fed to the contraction
+! differs. A future implicit stage reuses visc_M_matrices for the
+! M d/dn(N dU) LHS Jacobians (chapter Eq. 53).
+!
+! Conventions (no zone-conditional logic anywhere):
+!   - Every face normal points CL -> CR, outward at boundaries
+!     (Stage 1 convention). The baseline code's "flip dW/dn on zones
+!     1 and 3" patch compensated for the old inconsistent normals and
+!     is obsolete at the root.
+!   - Boundary states come exclusively from the ghost array Ug built
+!     by makeghosts (BC physics lives there, not here). The ghost
+!     centroid is the CL centroid reflected through the face center.
+!   - Fv(:,f) is the viscous flux in the +n direction times the face
+!     area. The caller subtracts it from the inviscid flux:
+!     F_total = F_inviscid - Fv (update_solution then applies the
+!     CL/CR signs as for any face flux).
+!======================================================================
 module visc_fluxes
     use makegrid
+    use gradient_lsq
     implicit none
-    
+
 contains
 
-    subroutine viscFlux(U, ugrid, face, fconn, gamma, Ug, Fv)
-        implicit none
-        type(UGridType), intent(in) :: ugrid
-        type(FaceType), intent(in)  :: face
-        type(FaceConn), intent(in)  :: fconn
-        real(8), intent(in)         :: U(neq, ugrid%nc)
-        real(8), intent(in)         :: gamma, Ug(neq, ugrid%nf)
-        real(8), intent(out)        :: Fv(neq, ugrid%nf)
+    !------------------------------------------------------------------
+    ! Molecular viscosity law.
+    !   visc_law = 0 : constant, mu = mu0 (validation cases)
+    !   visc_law = 1 : Sutherland for air, mu0 ignored
+    !------------------------------------------------------------------
+    function viscosity(T, visc_law, mu0) result(mu)
+        real(8), intent(in) :: T, mu0
+        integer, intent(in) :: visc_law
+        real(8)             :: mu
+        real(8), parameter  :: mu_ref = 1.458d-6   ! kg/(m s K^0.5)
+        real(8), parameter  :: S_suth = 110.4d0    ! K
 
-        integer  :: i, nc, nf, CL, CR, n_interior, n_boundary
-        real(8)  :: Prandtl, cp, lambda_v, kappa, mu_face
-        real(8)  :: nx, ny, Sf, dn
-        real(8)  :: Mxx(neq,neq), Mxy(neq,neq), Myx(neq,neq), Myy(neq,neq), Mdash(neq,neq)
-        real(8)  :: u_face, v_face, T_face
-        real(8)  :: Ucl(neq), Ucr(neq)
-        real(8)  :: rL, uL, vL, velmagL, EL, PL, TL
-        real(8)  :: rR, uR, vR, velmagR, ER, PR, TR
-        real(8)  :: W_L(neq), W_R(neq), dW_dn(neq)
-        real(8)  :: xloc(ugrid%nc), yloc(ugrid%nc), gxc(2)
-        real(8), parameter :: R_gas = 287.0d0
-        
-        ! Diagnostic variables
-        real(8) :: max_Fv_mass, max_Fv_xmom, max_Fv_ymom, max_Fv_energy
-        real(8) :: max_dW(neq), max_mu, min_mu, max_dn, min_dn
-        integer :: debug_face
-        logical, save :: first_call = .true.   ! persist between calls
+        if (visc_law == 0) then
+            mu = mu0
+        else
+            mu = mu_ref * T * sqrt(T) / (T + S_suth)
+        end if
+    end function viscosity
 
-        integer :: k
-        real(8), parameter :: DN_MIN = 1.0d-12
-        real(8), parameter :: T_MIN  = 1.0d-8
-        real(8), parameter :: MU_MAX = 1.0d6
-        real(8), parameter :: FLUX_MAG_MAX = 1.0d12
+    !------------------------------------------------------------------
+    ! The four M matrices of the viscous flux written as
+    !   Fv_x = Mxx dW/dx + Mxy dW/dy,  Fv_y = Myx dW/dx + Myy dW/dy,
+    ! W = (rho, u, v, T). Column 1 (rho) is identically zero: the
+    ! viscous flux has no mass component and no density-gradient
+    ! dependence. uf, vf are the face velocities entering the stress
+    ! work terms; lam = -2/3 mu (Stokes), kcond = mu cp / Pr.
+    ! Public so a later implicit stage can build the thin-layer
+    ! Jacobian M'(n) = Mxx nx^2 + (Mxy+Myx) nx ny + Myy ny^2 from the
+    ! same source (chapter Eq. 53).
+    !------------------------------------------------------------------
+    subroutine visc_M_matrices(uf, vf, mu, lam, kcond, Mxx, Mxy, Myx, Myy)
+        real(8), intent(in)  :: uf, vf, mu, lam, kcond
+        real(8), intent(out) :: Mxx(neq,neq), Mxy(neq,neq)
+        real(8), intent(out) :: Myx(neq,neq), Myy(neq,neq)
 
-        nc = ugrid%nc
-        nf = ugrid%nf
+        Mxx = 0.0d0;  Mxy = 0.0d0;  Myx = 0.0d0;  Myy = 0.0d0
 
-        ! Physical constants
-        Prandtl = 0.71d0
-        cp = 1005.0d0
+        ! Fv_x: (0, tau_xx, tau_xy, u tau_xx + v tau_xy + k dT/dx)
+        Mxx(2,2) = lam + 2.0d0*mu          ! tau_xx <- du/dx
+        Mxx(3,3) = mu                      ! tau_xy <- dv/dx
+        Mxx(4,2) = uf * (lam + 2.0d0*mu)
+        Mxx(4,3) = vf * mu
+        Mxx(4,4) = kcond
 
-        ! Initialize
+        Mxy(2,3) = lam                     ! tau_xx <- dv/dy
+        Mxy(3,2) = mu                      ! tau_xy <- du/dy
+        Mxy(4,2) = vf * mu
+        Mxy(4,3) = uf * lam
+
+        ! Fv_y: (0, tau_xy, tau_yy, u tau_xy + v tau_yy + k dT/dy)
+        Myx(2,3) = mu                      ! tau_xy <- dv/dx
+        Myx(3,2) = lam                     ! tau_yy <- du/dx
+        Myx(4,2) = vf * lam
+        Myx(4,3) = uf * mu
+
+        Myy(2,2) = mu                      ! tau_xy <- du/dy
+        Myy(3,3) = lam + 2.0d0*mu          ! tau_yy <- dv/dy
+        Myy(4,2) = uf * mu
+        Myy(4,3) = vf * (lam + 2.0d0*mu)
+        Myy(4,4) = kcond
+    end subroutine visc_M_matrices
+
+    !------------------------------------------------------------------
+    ! Viscous flux for every face.
+    !   U      : conserved cell states
+    !   Ug     : ghost states at boundary faces (from makeghosts)
+    !   lsq    : Stage 5 WLSQ gradient geometry (lsq_grad_setup)
+    !   imode  : 1 = thin-layer, 2 = full Navier-Stokes
+    !   Fv     : viscous flux * face area, in the +n (CL->CR) direction
+    !------------------------------------------------------------------
+    subroutine viscFlux(ugrid, face, fconn, lsq, U, Ug, gamma, &
+                        visc_law, mu0, Pr, imode, Fv)
+        type(UGridType),   intent(in)  :: ugrid
+        type(FaceType),    intent(in)  :: face
+        type(FaceConn),    intent(in)  :: fconn
+        type(LSQGradType), intent(in)  :: lsq
+        real(8), intent(in)  :: U(neq, ugrid%nc), Ug(neq, ugrid%nf)
+        real(8), intent(in)  :: gamma, mu0, Pr
+        integer, intent(in)  :: visc_law, imode
+        real(8), intent(out) :: Fv(neq, ugrid%nf)
+
+        ! Cell primitives and their WLSQ gradients. Indexed by a small
+        ! "gradient variable" list (u, v, T) so a 3D/thermochemistry
+        ! pass extends it by adding entries, not new code paths.
+        integer, parameter :: nvg = 3               ! u, v, T
+        real(8), allocatable :: wc(:,:)             ! (nvg, nc)
+        real(8), allocatable :: gc(:,:,:)           ! (ngdim, nvg, nc)
+
+        real(8) :: cp, r, P
+        real(8) :: WL(nvg), WR(nvg), gbar(ngdim,nvg), gf(ngdim,nvg)
+        real(8) :: xl(ngdim), xr(ngdim), dxv(ngdim), ds, ev(ngdim)
+        real(8) :: corr, gn
+        real(8) :: uf, vf, Tf, mu, lam, kcond
+        real(8) :: Mxx(neq,neq), Mxy(neq,neq), Myx(neq,neq), Myy(neq,neq)
+        real(8) :: gxvec(neq), gyvec(neq)
+        integer :: c, f, k, CL, CR
+
+        cp = gamma * Rgas / (gamma - 1.0d0)
+
+        allocate(wc(nvg, ugrid%nc), gc(ngdim, nvg, ugrid%nc))
+
+        do c = 1, ugrid%nc
+            r        = U(1,c)
+            wc(1,c)  = U(2,c) / r
+            wc(2,c)  = U(3,c) / r
+            P        = (gamma - 1.0d0) * (U(4,c) &
+                       - 0.5d0 * r * (wc(1,c)**2 + wc(2,c)**2))
+            wc(3,c)  = P / (r * Rgas)
+        end do
+
+        do k = 1, nvg
+            call lsq_grad_scalar(ugrid, face, fconn, lsq, wc(k,:), gc(:,k,:))
+        end do
+
         Fv(:,:) = 0.0d0
-        xloc(:) = ugrid%xce(1,:)
-        yloc(:) = ugrid%xce(2,:)
-        
-        ! Diagnostics initialization
-        max_Fv_mass = 0.0d0
-        max_Fv_xmom = 0.0d0
-        max_Fv_ymom = 0.0d0
-        max_Fv_energy = 0.0d0
-        max_dW = 0.0d0
-        max_mu = 0.0d0
-        min_mu = 1.0d300
-        max_dn = 0.0d0
-        min_dn = 1.0d300
-        n_interior = 0
-        n_boundary = 0
-        debug_face = 100  ! change as needed
 
-        !================================================================
-        ! Loop over all faces
-        !================================================================
-        do i = 1, nf
-            nx = face%nx(i)
-            ny = face%ny(i)
-            Sf = face%Sf(i)
+        do f = 1, ugrid%nf
+            CL = fconn%CL(f)
+            CR = fconn%CR(f)
 
-            CL = fconn%CL(i)
-            CR = fconn%CR(i)
+            WL(:) = wc(:,CL)
+            xl(:) = ugrid%xce(:,CL)
 
-            ! Basic index sanity check for CL
-            if (CL < 1 .or. CL > nc) then
-                print '(A,I6,A,I6)', 'viscFlux: BAD CL index at face ', i, ' CL=', CL
-                stop 1
-            end if
-           
-            !------------------------------------------------------------
-            ! Get left cell state (guard density)
-            !------------------------------------------------------------
-            Ucl(:) = U(:, CL)
-            rL = Ucl(1)
-            if (rL <= 0.0d0 .or. .not.(rL == rL)) then
-                print '(A,I6,A,ES12.5)', 'viscFlux: invalid rL at face ', i, ' rL=', rL
-                stop 1
-            end if
-            uL = Ucl(2) / rL
-            vL = Ucl(3) / rL
-            velmagL = sqrt(uL**2 + vL**2)
-            EL = Ucl(4)
-            PL = (gamma - 1.0d0) * (EL - 0.5d0 * rL * velmagL**2)
-            TL = PL / (R_gas * rL)
-
-            !------------------------------------------------------------
-            ! Get right cell state (interior or boundary)
-            !------------------------------------------------------------
-            if (face%ftype(i) == 0) then
-                ! Interior face
-                n_interior = n_interior + 1
-                ! Check CR validity
-                if (CR < 1 .or. CR > nc) then
-                    print '(A,I6,A,I6)', 'viscFlux: BAD CR index at interior face ', i, ' CR=', CR
-                    stop 1
-                end if
-                Ucr(:) = U(:, CR)
-                dn = sqrt((xloc(CR) - xloc(CL))**2 + (yloc(CR) - yloc(CL))**2)
-                rR = Ucr(1)
-                if (rR <= 0.0d0 .or. .not.(rR == rR)) then
-                    print '(A,I6,A,ES12.5)', 'viscFlux: invalid rR at face ', i, ' rR=', rR
-                    stop 1
-                end if
-                uR = Ucr(2) / rR
-                vR = Ucr(3) / rR
-                ER = Ucr(4)
-                PR = (gamma - 1.0d0) * (ER - 0.5d0 * rR * (uR**2 + vR**2))
-                TR = PR / (R_gas * rR)
+            if (face%ftype(f) == 0) then
+                ! Interior: right state and gradient from CR
+                WR(:)     = wc(:,CR)
+                xr(:)     = ugrid%xce(:,CR)
+                gbar(:,:) = 0.5d0 * (gc(:,:,CL) + gc(:,:,CR))
             else
-                ! Boundary face
-                n_boundary = n_boundary + 1
-                ! use ghost state array (caller must ensure Ug allocated properly)
-                Ucr(:) = Ug(:, i)
-                gxc(1) = 2.0d0 * face%fcx(i) - ugrid%xce(1, CL)
-                gxc(2) = 2.0d0 * face%fcy(i) - ugrid%xce(2, CL)
-                dn = sqrt((gxc(1) - xloc(CL))**2 + (gxc(2) - yloc(CL))**2)
-
-                ! Critical guard on dn
-                if (dn < DN_MIN .or. .not.(dn == dn)) then
-                    print '(A,I6,A,ES12.5)', 'viscFlux: tiny/invalid dn at boundary face ', i, ' dn=', dn
-                    Fv(:,i) = 0.0d0
-                    cycle
-                end if
-
-                ! >>> CHANGED: no-slip wall now fires on ftype==1 (your actual
-                ! wall id). It was ==10, which never occurs, so walls fell into
-                ! the slip-ghost branch -> zero wall shear -> no boundary layer.
-                if (face%ftype(i) == 1) then
-                    ! No-slip wall: set ghost velocities to enforce zero wall velocity
-                    rR = Ucr(1)    ! use ghost density (caller sets sensible ghost density)
-                    uR = -uL
-                    vR = -vL
-                    TR = TL      ! adiabatic wall: mirror temperature
-                    PR = rR * R_gas * TR
-                    ER = PR / (gamma - 1.0d0) + 0.5d0 * rR * (uR**2 + vR**2)
-                else
-                    ! other boundary: use ghost state values
-                    rR = Ucr(1)
-                    if (rR <= 0.0d0 .or. .not.(rR == rR)) then
-                        print '(A,I6,A,ES12.5)', 'viscFlux: invalid ghost rR at face ', i, ' rR=', rR
-                        stop 1
-                    end if
-                    uR = Ucr(2) / rR
-                    vR = Ucr(3) / rR
-                    ER = Ucr(4)
-                    PR = (gamma - 1.0d0) * (ER - 0.5d0 * rR * (uR**2 + vR**2))
-                    TR = PR / (R_gas * rR)
-                end if
+                ! Boundary: right state from the ghost array; ghost
+                ! centroid = CL centroid reflected through the face
+                ! center. One-sided (CL) gradient for the average.
+                r     = Ug(1,f)
+                WR(1) = Ug(2,f) / r
+                WR(2) = Ug(3,f) / r
+                P     = (gamma - 1.0d0) * (Ug(4,f) &
+                        - 0.5d0 * r * (WR(1)**2 + WR(2)**2))
+                WR(3) = P / (r * Rgas)
+                xr(1) = 2.0d0 * face%fcx(f) - xl(1)
+                xr(2) = 2.0d0 * face%fcy(f) - xl(2)
+                gbar(:,:) = gc(:,:,CL)
             end if
 
-            ! Track min/max dn
-            max_dn = max(max_dn, dn)
-            min_dn = min(min_dn, dn)
+            dxv(:) = xr(:) - xl(:)
+            ds     = sqrt(sum(dxv**2))
+            ev(:)  = dxv(:) / ds
 
-            !------------------------------------------------------------
-            ! Average properties at face for M' matrix
-            !------------------------------------------------------------
-            u_face = 0.5d0 * (uL + uR)
-            v_face = 0.5d0 * (vL + vR)
-            T_face = 0.5d0 * (TL + TR)
-
-            if (T_face < T_MIN .or. .not.(T_face == T_face)) then
-                print '(A,I6,A,ES12.5)', 'viscFlux: tiny/invalid T_face at face ', i, ' T_face=', T_face
-                Fv(:,i) = 0.0d0
-                cycle
-            end if
-
-            ! Sutherland's law
-            call sutherland(T_face, mu_face)
-
-            max_mu = max(max_mu, mu_face)
-            min_mu = min(min_mu, mu_face)
-
-            if (mu_face <= 0.0d0 .or. .not.(mu_face == mu_face)) then
-                print '(A,I6,A,ES12.5)', 'viscFlux: invalid mu at face ', i, ' mu=', mu_face
-                stop 1
-            end if
-
-            if (mu_face > MU_MAX) then
-                print '(A,I6,A,ES12.5)', 'viscFlux: large mu at face ', i, ' mu=', mu_face
-            end if
-            
-            ! Viscous coefficients
-            lambda_v = -2.0d0 / 3.0d0 * mu_face
-            kappa = mu_face * cp / Prandtl
-
-            !------------------------------------------------------------
-            ! Build M matrices
-            !------------------------------------------------------------
-            Mxx = 0.0d0
-            Mxy = 0.0d0
-            Myx = 0.0d0
-            Myy = 0.0d0
-
-            Mxx(2, 2) = lambda_v + 2.0d0 * mu_face
-            Mxx(3, 3) = mu_face
-            Mxx(4, 2) = u_face * (lambda_v + 2.0d0 * mu_face)
-            Mxx(4, 3) = v_face * mu_face
-            Mxx(4, 4) = kappa
-
-            Mxy(2, 3) = lambda_v
-            Mxy(3, 2) = mu_face
-            Mxy(4, 2) = v_face * mu_face
-            Mxy(4, 3) = u_face * lambda_v
-
-            Myx(2, 3) = mu_face         ! <- fixed typo (was 'muface')
-            Myx(3, 2) = lambda_v
-            Myx(4, 2) = v_face * lambda_v
-            Myx(4, 3) = u_face * mu_face
-
-            Myy(2, 2) = mu_face
-            Myy(3, 3) = lambda_v + 2.0d0 * mu_face
-            Myy(4, 2) = u_face * mu_face
-            Myy(4, 3) = v_face * (lambda_v + 2.0d0 * mu_face)
-            Myy(4, 4) = kappa
-
-            !------------------------------------------------------------
-            ! Form rotated M' matrix
-            !------------------------------------------------------------
-            Mdash = Mxx * nx**2 + (Mxy + Myx) * nx * ny + Myy * ny**2
-
-            !------------------------------------------------------------
-            ! Form primitive variable vector W = [ρ, u, v, T]
-            !------------------------------------------------------------
-            W_L(1) = rL
-            W_L(2) = uL
-            W_L(3) = vL
-            W_L(4) = TL
-
-            W_R(1) = rR
-            W_R(2) = uR
-            W_R(3) = vR
-            W_R(4) = TR
-
-            !------------------------------------------------------------
-            ! Compute gradient in normal direction
-            !------------------------------------------------------------
-            dW_dn(:) = (W_R(:) - W_L(:)) / dn
-
-            ! Track max gradients
-            do k = 1, neq
-                max_dW(k) = max(max_dW(k), abs(dW_dn(k)))
+            ! Deferred correction: replace the e-component of the
+            ! averaged gradient with the compact difference.
+            do k = 1, nvg
+                corr = (WR(k) - WL(k)) / ds - dot_product(gbar(:,k), ev)
+                gf(:,k) = gbar(:,k) + corr * ev(:)
             end do
 
-            !------------------------------------------------------------
-            ! Viscous flux: Fv = M' * ∂W/∂n * S
-            !------------------------------------------------------------
-            Fv(:, i) = matmul(Mdash, dW_dn) * Sf
-
-         
-            ! Track max fluxes
-            max_Fv_mass = max(max_Fv_mass, abs(Fv(1,i)))
-            max_Fv_xmom = max(max_Fv_xmom, abs(Fv(2,i)))
-            max_Fv_ymom = max(max_Fv_ymom, abs(Fv(3,i)))
-            max_Fv_energy = max(max_Fv_energy, abs(Fv(4,i)))
-            
-            ! If an extremely large flux appears, emit a compact diagnostic
-            if (maxval(abs(Fv(:,i))) > FLUX_MAG_MAX) then
-                print *, 'viscFlux: HUGE Fv at face', i, 'Fv=', Fv(:,i)
-                ! optionally: stop 1
+            ! Thin-layer: keep only the face-normal part of the
+            ! gradient, so the M contraction reduces to M'(n) dW/dn.
+            if (imode == 1) then
+                do k = 1, nvg
+                    gn = gf(1,k)*face%nx(f) + gf(2,k)*face%ny(f)
+                    gf(1,k) = gn * face%nx(f)
+                    gf(2,k) = gn * face%ny(f)
+                end do
             end if
-            
-        !     ! One-time detailed debug for a selected face
-        !     if (i == debug_face .and. first_call) then
-        !         print *, '========== DETAILED FACE DEBUG (face', i, ') =========='
-        !         print *, 'Face type:', face%ftype(i)
-        !         print *, 'CL, CR:', CL, CR
-        !         print *, 'Face normal (nx, ny):', nx, ny
-        !         print *, 'Face area Sf:', Sf
-        !         print *, 'Distance dn:', dn
-        !         print *, ''
-        !         print *, 'Left state (L):'
-        !         print *, '  rho_L, u_L, v_L, T_L:', rL, uL, vL, TL
-        !         print *, 'Right state (R):'
-        !         print *, '  rho_R, u_R, v_R, T_R:', rR, uR, vR, TR
-        !         print *, ''
-        !         print *, 'Face averages:'
-        !         print *, '  u_face, v_face, T_face:', u_face, v_face, T_face
-        !         print *, '  mu_face:', mu_face
-        !         print *, '  lambda_v:', lambda_v
-        !         print *, '  kappa:', kappa
-        !         print *, ''
-        !         print *, 'Gradients dW/dn:'
-        !         print *, '  drho/dn, du/dn, dv/dn, dT/dn:', dW_dn
-        !         print *, ''
-        !         print *, 'Viscous flux Fv (after Sf):'
-        !         print *, '  ', Fv(:, i)
-        !         print *, '================================================'
-        !         print *, ''
-        !     end if
 
-        end do  ! faces loop
+            ! Face-averaged velocity/temperature and transport
+            uf    = 0.5d0 * (WL(1) + WR(1))
+            vf    = 0.5d0 * (WL(2) + WR(2))
+            Tf    = 0.5d0 * (WL(3) + WR(3))
+            mu    = viscosity(Tf, visc_law, mu0)
+            lam   = -2.0d0/3.0d0 * mu
+            kcond = mu * cp / Pr
 
-        ! first_call = .false.
+            call visc_M_matrices(uf, vf, mu, lam, kcond, Mxx, Mxy, Myx, Myy)
 
-        ! !================================================================
-        ! ! Print diagnostic summary
-        ! !================================================================
-        ! print *, ''
-        ! print *, '========== VISCOUS FLUX DIAGNOSTICS =========='
-        ! print *, 'Interior faces:', n_interior
-        ! print *, 'Boundary faces:', n_boundary
-        ! print *, ''
-        ! print *, 'Distance range:'
-        ! print '(A,1X,ES12.5)', '  min dn: ', min_dn
-        ! print '(A,1X,ES12.5)', '  max dn: ', max_dn
-        ! print *, ''
-        ! print *, 'Viscosity range:'
-        ! print '(A,1X,ES12.5)', '  min mu: ', min_mu
-        ! print '(A,1X,ES12.5)', '  max mu: ', max_mu
-        ! print *, ''
-        ! print *, 'Maximum gradients |dW/dn|:'
-        ! print '(A,1X,4E12.5)', '  |drho/dn|, |du/dn|, |dv/dn|, |dT/dn| = ', max_dW
-        ! print *, ''
-        ! print *, 'Maximum viscous fluxes |Fv|:'
-        ! print '(A,1X,ES12.5)', '  |Fv_mass|:  ', max_Fv_mass
-        ! print '(A,1X,ES12.5)', '  |Fv_xmom|:  ', max_Fv_xmom
-        ! print '(A,1X,ES12.5)', '  |Fv_ymom|:  ', max_Fv_ymom
-        ! print '(A,1X,ES12.5)', '  |Fv_energy|:', max_Fv_energy
-        ! print *, '=============================================='
-        ! print *, ''
-        
+            ! dW/dx, dW/dy in full W = (rho, u, v, T) ordering; the
+            ! rho slot multiplies the zero first column of every M.
+            gxvec = (/ 0.0d0, gf(1,1), gf(1,2), gf(1,3) /)
+            gyvec = (/ 0.0d0, gf(2,1), gf(2,2), gf(2,3) /)
+
+            Fv(:,f) = ( (matmul(Mxx, gxvec) + matmul(Mxy, gyvec)) * face%nx(f) &
+                      + (matmul(Myx, gxvec) + matmul(Myy, gyvec)) * face%ny(f) ) &
+                      * face%Sf(f)
+        end do
+
+        deallocate(wc, gc)
     end subroutine viscFlux
-
-    subroutine sutherland(T, mu)
-        implicit none
-        real(8), intent(in)  :: T
-        real(8), intent(out) :: mu
-        real(8) :: mu_ref, T_ref, S
-        
-        mu_ref = 1.458d-6
-        T_ref = 273.15d0
-        S = 110.4d0
-        
-        mu = mu_ref * (T / T_ref)**1.5d0 * (T_ref + S) / (T + S)
-        
-    end subroutine sutherland
 
 end module visc_fluxes

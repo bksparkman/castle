@@ -10,12 +10,13 @@ $Target = "fvm_solver.exe"
 
 # Order matters: each file only after the modules it "use"s.
 #   makegrid      -> (no deps)
-#   input_params  -> (no deps)
+#   input_params  -> makegrid (Rgas)
 #   initial_cond  -> makegrid
 #   gradient      -> makegrid
+#   viscflux      -> makegrid, gradient (gradient_lsq)
 #   muscl         -> makegrid
 #   Flux2D        -> makegrid, muscl, initial_cond
-#   timestep      -> makegrid, Flux2D (TwoD_SS)
+#   timestep      -> makegrid, Flux2D (TwoD_SS), viscflux (visc_fluxes)
 #   postpar       -> makegrid, Flux2D (TwoD_SS)
 #   main          -> all of the above
 $Sources = @(
@@ -23,6 +24,7 @@ $Sources = @(
     "input_params.f90",
     "initial_cond.f90",
     "gradient.f90",
+    "viscflux.f90",
     "muscl.f90",
     "Flux2D.f90",
     "timestep.f90",

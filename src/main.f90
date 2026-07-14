@@ -5,7 +5,8 @@ program FVM_Project
     use TwoD_SS
     use timestep
     use postpar
-    !use visc_fluxes          ! >>> ADDED
+    use gradient_lsq
+    use visc_fluxes
     implicit none
 
     ! Grid / Setup Parameters
@@ -15,6 +16,7 @@ program FVM_Project
     type(CellConn)       :: cconn
     type(FaceConn)       :: fconn
     type(FaceNeighbors)  :: fneigh
+    type(LSQGradType)    :: lsq
     integer              :: nc
 
     ! All run parameters come from the namelist file named on the
@@ -45,13 +47,17 @@ program FVM_Project
     real(8)              :: th, ct, st, xr, yr
     integer, allocatable :: ftype_i(:,:), ftype_j(:,:), zn_i(:,:), zn_j(:,:)
 
+    ! Kinetic-energy monitor (Taylor-Green validation)
+    integer              :: ke_unit
+
     call read_input(gp, sp, fp)
 
-    ! viscflux.f90 is not wired into the build yet (viscous stage comes
-    ! later); refuse rather than silently run inviscid.
-    if (sp%ivisc /= 0) then
-        print *, 'ERROR: ivisc=1 requested but the viscous path is not wired up yet.'
-        stop 1
+    ! Viscous terms are RHS-only for now: implicit runs lag them (no
+    ! viscous LHS Jacobians yet — later stage). Warn, don't refuse.
+    if (sp%ivisc /= 0 .and. sp%tflag == 2) then
+        print *, 'WARNING: ivisc > 0 with tflag=2 — viscous fluxes are on the'
+        print *, '         RHS only (no viscous implicit Jacobians yet), so the'
+        print *, '         stable CFL may be limited in viscosity-dominated cells.'
     end if
 
     time     = 0.0d0
@@ -134,6 +140,7 @@ program FVM_Project
     call faceconncart(grid, ugrid, face, fconn)
     call cell2cell(ugrid, face, cconn, fconn)
     call face_neighbors(ugrid, face, fconn, cconn, fneigh)
+    call lsq_grad_setup(ugrid, face, fconn, lsq)
 
     ! After ugrid is filled in
     allocate(U(neq, ugrid%nc))
@@ -163,6 +170,16 @@ program FVM_Project
         call initialize_cyl(ugrid, U, fp%r0, fp%P0, fp%gamma, fp%M)
     elseif (sp%probflag .eq. 3) then
         call initialize_Ramp(ugrid, U, fp%r0, fp%P0, fp%gamma, fp%M)   ! uniform freestream
+    elseif (sp%probflag .eq. 4) then
+        call initialize_TG(ugrid, U, fp%gamma, fp%r0, fp%P0, fp%M, gp%Lx)
+    end if
+
+    ! Taylor-Green: track total kinetic energy every step (viscous
+    ! validation: KE(t)/KE(0) = exp(-4 nu k^2 t) for the full NS terms)
+    if (sp%probflag == 4) then
+        open(newunit=ke_unit, file='tg_ke.dat', status='replace', action='write')
+        write(ke_unit, '(A)') '# time    KE = sum 0.5*rho*|u|^2*vol'
+        write(ke_unit, '(2ES20.12)') time, total_ke(U)
     end if
 
     ! Write initial condition to separate file
@@ -215,7 +232,8 @@ program FVM_Project
             end if
         end if
 
-        call compute_timestep(CFL, fp%gamma, U, dt, ugrid, face, fconn)
+        call compute_timestep(CFL, fp%gamma, U, dt, ugrid, face, fconn, &
+                              sp%ivisc, fp%visc_law, fp%mu0, fp%Prandtl)
 
         ! Time-accurate runs land exactly on t_end
         if (unsteady .and. (time + dt >= sp%t_end)) then
@@ -233,9 +251,7 @@ program FVM_Project
             call MSW1_MUSCL(U, fp%gamma, ugrid, face, fconn, fneigh, F, fp%M, Ug, Ap, Am, &
                           sp%lim, sp%iflux)
         end if
-
-        ! (Viscous fluxes: viscflux.f90 is not in the build yet -- guarded
-        !  at startup. When wired in: F = F - Fv, same face orientation.)
+        call add_viscous(U)
 
         !Returns Flux * Face Area. Need to multiply by dt/Vol
         call update_solution(U, F, ugrid, face, fconn, res)
@@ -282,6 +298,7 @@ program FVM_Project
             elseif (sp%iuem .eq. 1) then
                 call MSW1_MUSCL(U1, fp%gamma, ugrid, face, fconn, fneigh, F, fp%M, Ug, Ap, Am, sp%lim, sp%iflux)
             end if
+            call add_viscous(U1)
             call update_solution(U1, F, ugrid, face, fconn, res)
             do j = 1, nc
                 U2(:,j) = 0.75d0*U(:,j) + 0.25d0*U1(:,j) + 0.25d0*dt/ugrid%vol(j)*res(:,j)
@@ -294,6 +311,7 @@ program FVM_Project
             elseif (sp%iuem .eq. 1) then
                 call MSW1_MUSCL(U2, fp%gamma, ugrid, face, fconn, fneigh, F, fp%M, Ug, Ap, Am, sp%lim, sp%iflux)
             end if
+            call add_viscous(U2)
             call update_solution(U2, F, ugrid, face, fconn, res)
             do j = 1, nc
                 U(:,j) = (1.0d0/3.0d0)*U(:,j) + (2.0d0/3.0d0)*U2(:,j) &
@@ -303,6 +321,8 @@ program FVM_Project
         end if
 
         time = time + dt
+
+        if (sp%probflag == 4) write(ke_unit, '(2ES20.12)') time, total_ke(U)
 
         print '(I8,4E17.8)', i, time, dt, CFL, rho_residual_L2(i)
 
@@ -334,6 +354,7 @@ program FVM_Project
 
     ! Close animation file
     call tecplot_close()
+    if (sp%probflag == 4) close(ke_unit)
 
     ! Final solution (recomputed from the final U, whatever exit path)
     call cons2prim(U, fp%gamma, ugrid, face, r, uvel, vvel, velmag, E, P, c, ho)
@@ -354,5 +375,26 @@ program FVM_Project
     print *, 'Simulation complete!'
     print *, 'Animation file: solution_animation.plt'
     print *, 'Final solution: U_final.dat'
+
+contains
+
+    ! Viscous face fluxes for the state Ucur (ghosts Ug must already be
+    ! current for Ucur). Same face orientation as the inviscid flux, so
+    ! the NS residual is just F <- F - Fv; update_solution needs no
+    ! changes and no zone/BC cases.
+    subroutine add_viscous(Ucur)
+        real(8), intent(in) :: Ucur(neq, ugrid%nc)
+        if (sp%ivisc == 0) return
+        call viscFlux(ugrid, face, fconn, lsq, Ucur, Ug, fp%gamma, &
+                      fp%visc_law, fp%mu0, fp%Prandtl, sp%ivisc, Fv)
+        F(:,:) = F(:,:) - Fv(:,:)
+    end subroutine add_viscous
+
+    ! Total kinetic energy, sum over cells of 0.5*rho*|u|^2*vol
+    function total_ke(Ucur) result(ke)
+        real(8), intent(in) :: Ucur(neq, ugrid%nc)
+        real(8) :: ke
+        ke = sum(0.5d0 * (Ucur(2,:)**2 + Ucur(3,:)**2) / Ucur(1,:) * ugrid%vol(:))
+    end function total_ke
 
 end program FVM_Project

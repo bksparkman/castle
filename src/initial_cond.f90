@@ -76,6 +76,42 @@ module initial_cond
         end do
     end subroutine initialize_Ramp
 
+    ! Taylor-Green vortex, quarter-domain form on [0,Lx] x [0,Lx]
+    ! (square domain assumed; k = pi/Lx):
+    !   u =  U0 sin(kx) cos(ky)
+    !   v = -U0 cos(kx) sin(ky)
+    !   p =  P0 + rho0 U0^2/4 * (cos 2kx + cos 2ky)
+    ! with U0 = M * a0. The normal velocity AND the shear stress vanish
+    ! on all four boundaries, so the existing slip-wall ghosts (ftype 1,
+    ! reflect normal velocity) are exactly the TG symmetry conditions —
+    ! no new BC code. Exact incompressible decay for constant nu=mu/rho:
+    ! full NS: KE(t) = KE(0) exp(-4 nu k^2 t); the thin-layer operator
+    ! decays at (14/3) nu k^2 instead (its spurious cross-term stress).
+    subroutine initialize_TG(ugrid, U, gamma, r0, P0, M, Lx)
+        implicit none
+        type(UGridType)      :: ugrid
+        real(8), intent(in)  :: gamma, r0, P0, M, Lx
+        real(8), intent(out) :: U(neq,ugrid%nc)
+        real(8) :: kw, a0, U0, x, y, uvel, vvel, P
+        integer :: i
+
+        kw = 4.0d0*atan(1.0d0) / Lx        ! pi / Lx
+        a0 = sqrt(gamma * P0 / r0)
+        U0 = M * a0
+
+        do i = 1, ugrid%nc
+            x = ugrid%xce(1,i)
+            y = ugrid%xce(2,i)
+            uvel =  U0 * sin(kw*x) * cos(kw*y)
+            vvel = -U0 * cos(kw*x) * sin(kw*y)
+            P    = P0 + 0.25d0 * r0 * U0**2 * (cos(2.0d0*kw*x) + cos(2.0d0*kw*y))
+            U(1,i) = r0
+            U(2,i) = r0 * uvel
+            U(3,i) = r0 * vvel
+            U(4,i) = P/(gamma-1.0d0) + 0.5d0*r0*(uvel**2 + vvel**2)
+        end do
+    end subroutine initialize_TG
+
     subroutine initialize_cyl(ugrid, U, r0, P0, gamma, M)
         implicit none
         type(UGridType)      :: ugrid

@@ -1,4 +1,5 @@
 module input_params
+    use makegrid, only: Rgas
     implicit none
 
     type GridParams
@@ -41,7 +42,13 @@ module input_params
         real(8) :: gamma    = 1.4d0
         real(8) :: r0       = 0.1d0
         real(8) :: P0       = 1.0d5
-        real(8) :: T0       = 0.0d0     ! derived in read_input: P0/(r0*287)
+        real(8) :: T0       = 0.0d0     ! derived in read_input: P0/(r0*Rgas)
+        ! Transport properties (ivisc > 0)
+        integer :: visc_law = 1         ! 0 = constant mu0, 1 = Sutherland (air)
+        real(8) :: mu0      = 1.8d-5    ! viscosity for visc_law = 0 [kg/(m s)]
+        ! Named Prandtl (not Pr): Fortran is case-insensitive and PR is
+        ! already the Sod right-state pressure.
+        real(8) :: Prandtl  = 0.71d0
         ! Riemann-problem (Sod) states, used when probflag == 0.
         ! Left/right of a diaphragm at xsplit measured along the (possibly
         ! rotated) tube axis; velocities are along the tube axis.
@@ -81,6 +88,8 @@ module input_params
 !            1 for Ramp
 !            2 for Cylinder
 !            3 for Flat plate
+!            4 for Taylor-Green vortex (square grid, slip walls =
+!              symmetry planes; writes tg_ke.dat kinetic-energy history)
 
 ! tflag    : 1 for Explicit (forward Euler)
 !            2 for Implicit
@@ -93,7 +102,16 @@ module input_params
 
 ! iflux    : 1=first-order, 2=second-order (MUSCL path only)
 
-! ivisc    : 0=inviscid, 1=viscous (flat plate; not wired yet)
+! ivisc    : 0 = inviscid
+!            1 = thin-layer viscous  (M'(n) dW/dn at each face)
+!            2 = full Navier-Stokes  (full face gradient in the M
+!                contraction)
+!            Viscous terms are RHS-only so far: implicit (tflag=2)
+!            runs lag them (no viscous LHS Jacobians yet).
+
+! visc_law : 0 = constant viscosity mu0, 1 = Sutherland (air)
+! mu0      : dynamic viscosity for visc_law = 0 [kg/(m s)]
+! Prandtl  : Prandtl number (heat conduction k = mu*cp/Pr)
 
 ! nstop    : Maximum number of iterations
 ! nplot    : Write output every nplot iterations
@@ -144,13 +162,16 @@ contains
         integer :: imeth, kmax_imp
         real(8) :: CFL, t_end, CFL_max, CFL_growth, CFL_ser
         real(8) :: M, gamma, r0, P0
+        integer :: visc_law
+        real(8) :: mu0, Prandtl
         real(8) :: rhoL, uL, PL, rhoR, uR, PR, xsplit
 
         namelist /grid_nml/   gridflag, Nx, Ny, Lx, Ly, rampangle, Rcyl, Rox, Roy, &
                               theta_cyl, stretchFactor, dy1, rot_angle
         namelist /solver_nml/ probflag, tflag, iuem, lim, iflux, ivisc, nstop, nplot, CFL, t_end, &
                               imeth, kmax_imp, CFL_max, CFL_growth, CFL_ser
-        namelist /flow_nml/   M, gamma, r0, P0, rhoL, uL, PL, rhoR, uR, PR, xsplit
+        namelist /flow_nml/   M, gamma, r0, P0, visc_law, mu0, Prandtl, &
+                              rhoL, uL, PL, rhoR, uR, PR, xsplit
 
         ! Seed the locals with the current (default) values
         gridflag = gp%gridflag; Nx = gp%Nx; Ny = gp%Ny
@@ -166,6 +187,7 @@ contains
         CFL_max = sp%CFL_max; CFL_growth = sp%CFL_growth; CFL_ser = sp%CFL_ser
 
         M = fp%M; gamma = fp%gamma; r0 = fp%r0; P0 = fp%P0
+        visc_law = fp%visc_law; mu0 = fp%mu0; Prandtl = fp%Prandtl
         rhoL = fp%rhoL; uL = fp%uL; PL = fp%PL
         rhoR = fp%rhoR; uR = fp%uR; PR = fp%PR; xsplit = fp%xsplit
 
@@ -207,7 +229,8 @@ contains
         end if
 
         fp%M = M; fp%gamma = gamma; fp%r0 = r0; fp%P0 = P0
-        fp%T0 = P0 / (r0 * 287.0d0)
+        fp%T0 = P0 / (r0 * Rgas)
+        fp%visc_law = visc_law; fp%mu0 = mu0; fp%Prandtl = Prandtl
         fp%rhoL = rhoL; fp%uL = uL; fp%PL = PL
         fp%rhoR = rhoR; fp%uR = uR; fp%PR = PR; fp%xsplit = xsplit
 

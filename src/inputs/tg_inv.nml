@@ -1,0 +1,24 @@
+! Taylor-Green vortex, INVISCID baseline (ivisc = 0).
+! Quantifies the numerical dissipation of the 2nd-order MUSCL/MSW1
+! scheme on this grid: any KE decay here is purely numerical and
+! bounds the scheme-dissipation contamination of the viscous runs.
+&grid_nml
+  gridflag = 1
+  Nx = 64, Ny = 64
+  Lx = 3.14159265358979, Ly = 3.14159265358979
+/
+&solver_nml
+  probflag = 4
+  tflag = 3
+  iuem = 1, iflux = 2, lim = 0
+  ivisc = 0
+  nstop = 100000, nplot = 2000
+  CFL = 0.8
+  t_end = 0.25
+/
+&flow_nml
+  M = 0.1
+  gamma = 1.4
+  r0 = 1.0
+  P0 = 1.0e5
+/

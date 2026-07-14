@@ -1,0 +1,30 @@
+! Taylor-Green vortex, full Navier-Stokes (Stage 6 validation).
+! Quarter-domain [0,pi]^2 (k = 1), slip walls = TG symmetry planes.
+! U0 = 0.1*a0 = 37.4 m/s, nu = mu0/r0 = 2 m^2/s.
+! Exact incompressible decay: KE(t)/KE(0) = exp(-4*nu*k^2*t) = exp(-8t)
+!   -> at t_end = 0.25: ratio = exp(-2) = 0.13534
+! 2nd-order MUSCL, NO limiter (lim=0): first-order MSW1 has numerical
+! viscosity ~ a*dx/2 ~ 9 m^2/s here, which would swamp mu.
+&grid_nml
+  gridflag = 1
+  Nx = 64, Ny = 64
+  Lx = 3.14159265358979, Ly = 3.14159265358979
+/
+&solver_nml
+  probflag = 4
+  tflag = 3
+  iuem = 1, iflux = 2, lim = 0
+  ivisc = 2
+  nstop = 100000, nplot = 2000
+  CFL = 0.8
+  t_end = 0.25
+/
+&flow_nml
+  M = 0.1
+  gamma = 1.4
+  r0 = 1.0
+  P0 = 1.0e5
+  visc_law = 0
+  mu0 = 2.0
+  Prandtl = 0.71
+/

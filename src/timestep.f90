@@ -1,6 +1,7 @@
 module timestep
     use makegrid
     use TwoD_SS
+    use visc_fluxes
     implicit none
 
     contains
@@ -10,16 +11,28 @@ module timestep
     ! (the previous version used min(vol) -- an AREA -- as a length scale,
     ! so the "CFL" input was not actually a CFL). Face loop, so this stays
     ! dimension-agnostic.
-    subroutine compute_timestep(CFL, gamma, U, dt, ugrid, face, fconn)
+    ! Viscous runs (ivisc > 0) add the diffusive spectral radius per
+    ! face,  2 * nu_hat * Sf^2 / vol  with
+    ! nu_hat = max(4/3, gamma/Pr) * mu / rho, so viscosity-dominated
+    ! cases (e.g. Taylor-Green validation) stay inside the explicit
+    ! diffusion limit with the same CFL input.
+    subroutine compute_timestep(CFL, gamma, U, dt, ugrid, face, fconn, &
+                                ivisc, visc_law, mu0, Pr)
         type(UGridType), intent(in) :: ugrid
         type(FaceType), intent(in)  :: face
         type(FaceConn), intent(in)  :: fconn
         real(8), intent(in)         :: CFL, gamma, U(neq,ugrid%nc)
+        integer, intent(in)         :: ivisc, visc_law
+        real(8), intent(in)         :: mu0, Pr
         real(8), intent(out)        :: dt
-        real(8)                     :: r, velmag2, P
+        real(8)                     :: r, velmag2, P, T, cvfac
         real(8)                     :: uvel(ugrid%nc), vvel(ugrid%nc), c(ugrid%nc)
+        real(8)                     :: nuhat(ugrid%nc)
         real(8)                     :: lamsum(ugrid%nc), lam, lamL, lamR
         integer                     :: i, CL, CR
+
+        cvfac = max(4.0d0/3.0d0, gamma/Pr)
+        nuhat(:) = 0.0d0
 
         do i = 1, ugrid%nc
             r = U(1,i)
@@ -36,6 +49,10 @@ module timestep
                 stop
             end if
             c(i) = sqrt(gamma * P / r)
+            if (ivisc > 0) then
+                T = P / (r * Rgas)
+                nuhat(i) = cvfac * viscosity(T, visc_law, mu0) / r
+            end if
         end do
 
         lamsum(:) = 0.0d0
@@ -51,6 +68,12 @@ module timestep
                 lam = lamL
             end if
             lamsum(CL) = lamsum(CL) + lam * face%Sf(i)
+
+            if (ivisc > 0) then
+                lamsum(CL) = lamsum(CL) + 2.0d0*nuhat(CL) * face%Sf(i)**2 / ugrid%vol(CL)
+                if (CR > 0) &
+                    lamsum(CR) = lamsum(CR) + 2.0d0*nuhat(CR) * face%Sf(i)**2 / ugrid%vol(CR)
+            end if
         end do
 
         dt = CFL * minval(ugrid%vol(:) / lamsum(:))
