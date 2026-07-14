@@ -502,4 +502,26 @@ module TwoD_SS
 
     end subroutine
 
+    ! Single-state conserved -> primitive conversion.
+    ! U = (rho, rho*u, rho*v, E)  ->  W = (rho, u, v, P)
+    ! Reconstructed from the array version cons2prim above (same EOS/formulas).
+    subroutine cons_to_prim_single(U, gamma, W)
+        implicit none
+        real(8), intent(in)  :: U(4), gamma
+        real(8), intent(out) :: W(4)
+        real(8) :: r, uvel, vvel, E, velmag2
+
+        r    = U(1)
+        uvel = U(2) / r
+        vvel = U(3) / r
+        E    = U(4)
+        velmag2 = uvel*uvel + vvel*vvel
+
+        W(1) = r
+        W(2) = uvel
+        W(3) = vvel
+        W(4) = (gamma - 1.0d0) * (E - 0.5d0 * r * velmag2)   ! Pressure
+
+    end subroutine cons_to_prim_single
+
 end module TwoD_SS

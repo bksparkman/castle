@@ -3,3 +3,6 @@
 *.exe
 *.out
 solution_animation.plt
+
+*.dat
+*.plt
