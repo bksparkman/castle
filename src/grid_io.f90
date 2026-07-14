@@ -1,4 +1,5 @@
-module makegrid
+module grid_io
+    use geometry, only: quad_cell_volume
     implicit none
     public :: GridType, square_grid, ramp_grid
 
@@ -22,23 +23,23 @@ module makegrid
         ! integer, allocatable :: ftype(:,:)
     end type GridType
 
-    type :: UGridType
-        integer :: nn, nf, nc, nif, ng
+    type :: grid_t
+        integer :: nn, nff, nel, nif, nbf
         real(8), allocatable :: xce(:,:)
-        real(8), allocatable :: vol(:)     ! (nc): cell volumes
-        integer, allocatable :: ic(:), jc(:) ! (nc): i,j indices of cells
-    end type UGridType
+        real(8), allocatable :: vol(:)     ! (nel): cell volumes
+        integer, allocatable :: ic(:), jc(:) ! (nel): i,j indices of cells
+    end type grid_t
 
-    type :: FaceType
+    type :: face_t
         real(8), allocatable :: Sf(:)        ! face length
         real(8), allocatable :: nx(:), ny(:)        ! face normal components
         real(8), allocatable :: fcx(:), fcy(:)      ! face centroid
         integer, allocatable :: zn(:)         ! Which zone the boundary is on
         integer, allocatable :: ftype(:)         ! What type of boundary condition should be applied to faces at this zone
         integer, allocatable :: orig_id(:)
-    end type FaceType
+    end type face_t
 
-type :: CellConn
+type :: cell_conn_t
         integer, allocatable :: global_index(:)
         ! First neighbor faces
         integer, allocatable :: faceL(:), faceR(:), faceB(:), faceT(:)
@@ -48,17 +49,17 @@ type :: CellConn
         integer, allocatable :: fLL(:), fRR(:), fBB(:), fTT(:)
         ! Second neighbor cells
         integer, allocatable :: CLL(:), CRR(:), CBB(:), CTT(:)
-    end type CellConn
+    end type cell_conn_t
 
-    type :: FaceConn
+    type :: face_conn_t
         integer, allocatable :: face_index(:), CL(:), CR(:)
-    end type FaceConn
+    end type face_conn_t
 
     type :: FaceNeighbors
         ! For each face, store the cells needed for MUSCL reconstruction
         ! CL, CR are the immediate left/right cells (already in FaceConn)
         ! CLL, CRR are the second neighbors needed for slope calculation
-        integer, allocatable :: face_index(:), CL(:), CR(:), CLL(:), CRR(:)  ! (nf): second neighbors
+        integer, allocatable :: face_index(:), CL(:), CR(:), CLL(:), CRR(:)  ! (nff): second neighbors
     end type FaceNeighbors
 
 contains
@@ -71,8 +72,6 @@ contains
         integer, intent(in) :: Nx, Ny
         real(8), intent(in) :: Lx, Ly
         real(8) :: dx, dy
-        real(8) :: a1, b1, c1, s1, V1
-        real(8) :: a2, b2, c2, s2, V2
         integer :: i, j
         integer, allocatable, intent(out ):: ftype_i(:,:), ftype_j(:,:), zn_i(:,:), zn_j(:,:)
 
@@ -106,20 +105,10 @@ contains
                 grid%xc(i,j) = 0.5d0*(grid%x(i,j) + grid%x(i+1,j+1))
                 grid%yc(i,j) = 0.5d0*(grid%y(i,j) + grid%y(i+1,j+1))
 
-                ! Work on Volumes
-                a1 = sqrt((grid%x(i+1,j) - grid%x(i,j))**2 + (grid%y(i+1,j) - grid%y(i,j))**2)
-                b1 = sqrt((grid%x(i+1,j+1) - grid%x(i,j))**2 + (grid%y(i+1,j+1) - grid%y(i,j))**2)
-                c1 = sqrt((grid%x(i+1,j+1) - grid%x(i+1,j))**2 + (grid%y(i+1,j+1) - grid%y(i+1,j))**2)
-                s1 = (a1 + b1 + c1) / 2
-                V1 = sqrt(s1*(s1-a1)*(s1-b1)*(s1-c1))
-                
-                a2 = sqrt((grid%x(i,j+1) - grid%x(i,j))**2 + (grid%y(i,j+1) - grid%y(i,j))**2)
-                b2 = b1
-                c2 = sqrt((grid%x(i+1,j+1) - grid%x(i,j+1))**2 + (grid%y(i+1,j+1) - grid%y(i,j+1))**2)
-                s2 = (a2 + b2 + c2) / 2
-                V2 = sqrt(s2*(s2-a2)*(s2-b2)*(s2-c2))
-
-                grid%vol(i, j) = V1 + V2
+                grid%vol(i, j) = quad_cell_volume(grid%x(i,j),   grid%y(i,j),   &
+                                                   grid%x(i+1,j), grid%y(i+1,j), &
+                                                   grid%x(i,j+1), grid%y(i,j+1), &
+                                                   grid%x(i+1,j+1), grid%y(i+1,j+1))
             end do
         end do
 
@@ -164,8 +153,6 @@ contains
         integer, intent(in) :: Nx, Ny
         real(8), intent(in) :: Lx, Ly, ramp_angle
         real(8) :: dx, dy, rs, re, rampslope, rampmaxh
-        real(8) :: a1, b1, c1, s1, V1
-        real(8) :: a2, b2, c2, s2, V2
         integer :: i, j
         integer, allocatable, intent(out) :: ftype_i(:,:), ftype_j(:,:), zn_i(:,:), zn_j(:,:)
 
@@ -223,20 +210,10 @@ contains
                 grid%xc(i,j) = 0.25d0*(grid%x(i,j)+grid%x(i+1,j)+grid%x(i,j+1)+grid%x(i+1,j+1))
                 grid%yc(i,j) = 0.25d0*(grid%y(i,j)+grid%y(i+1,j)+grid%y(i,j+1)+grid%y(i+1,j+1))
 
-                ! Work on Volumes
-                a1 = sqrt((grid%x(i+1,j) - grid%x(i,j))**2 + (grid%y(i+1,j) - grid%y(i,j))**2)
-                b1 = sqrt((grid%x(i+1,j+1) - grid%x(i,j))**2 + (grid%y(i+1,j+1) - grid%y(i,j))**2)
-                c1 = sqrt((grid%x(i+1,j+1) - grid%x(i+1,j))**2 + (grid%y(i+1,j+1) - grid%y(i+1,j))**2)
-                s1 = (a1 + b1 + c1) / 2
-                V1 = sqrt(s1*(s1-a1)*(s1-b1)*(s1-c1))
-                
-                a2 = sqrt((grid%x(i,j+1) - grid%x(i,j))**2 + (grid%y(i,j+1) - grid%y(i,j))**2)
-                b2 = b1
-                c2 = sqrt((grid%x(i+1,j+1) - grid%x(i,j+1))**2 + (grid%y(i+1,j+1) - grid%y(i,j+1))**2)
-                s2 = (a2 + b2 + c2) / 2
-                V2 = sqrt(s2*(s2-a2)*(s2-b2)*(s2-c2))
-
-                grid%vol(i, j) = V1 + V2
+                grid%vol(i, j) = quad_cell_volume(grid%x(i,j),   grid%y(i,j),   &
+                                                   grid%x(i+1,j), grid%y(i+1,j), &
+                                                   grid%x(i,j+1), grid%y(i,j+1), &
+                                                   grid%x(i+1,j+1), grid%y(i+1,j+1))
             end do
         end do
 
@@ -290,7 +267,6 @@ contains
         integer, allocatable, intent(out) :: ftype_i(:,:), ftype_j(:,:), zn_i(:,:), zn_j(:,:)
         real(8) :: dx, rr, rlo, rhi, ssum
         real(8) :: ydist(Ny+1)
-        real(8) :: a1,b1,c1,s1,V1, a2,b2,c2,s2,V2
         integer :: i, j, it
 
         dx = Lx / Nx
@@ -345,17 +321,10 @@ contains
                 grid%xc(i,j) = 0.25d0*(grid%x(i,j)+grid%x(i+1,j)+grid%x(i,j+1)+grid%x(i+1,j+1))
                 grid%yc(i,j) = 0.25d0*(grid%y(i,j)+grid%y(i+1,j)+grid%y(i,j+1)+grid%y(i+1,j+1))
 
-                a1 = sqrt((grid%x(i+1,j)-grid%x(i,j))**2 + (grid%y(i+1,j)-grid%y(i,j))**2)
-                b1 = sqrt((grid%x(i+1,j+1)-grid%x(i,j))**2 + (grid%y(i+1,j+1)-grid%y(i,j))**2)
-                c1 = sqrt((grid%x(i+1,j+1)-grid%x(i+1,j))**2 + (grid%y(i+1,j+1)-grid%y(i+1,j))**2)
-                s1 = 0.5d0*(a1+b1+c1); V1 = sqrt(s1*(s1-a1)*(s1-b1)*(s1-c1))
-
-                a2 = sqrt((grid%x(i,j+1)-grid%x(i,j))**2 + (grid%y(i,j+1)-grid%y(i,j))**2)
-                b2 = b1
-                c2 = sqrt((grid%x(i+1,j+1)-grid%x(i,j+1))**2 + (grid%y(i+1,j+1)-grid%y(i,j+1))**2)
-                s2 = 0.5d0*(a2+b2+c2); V2 = sqrt(s2*(s2-a2)*(s2-b2)*(s2-c2))
-
-                grid%vol(i,j) = V1 + V2
+                grid%vol(i,j) = quad_cell_volume(grid%x(i,j),   grid%y(i,j),   &
+                                                  grid%x(i+1,j), grid%y(i+1,j), &
+                                                  grid%x(i,j+1), grid%y(i,j+1), &
+                                                  grid%x(i+1,j+1), grid%y(i+1,j+1))
             end do
         end do
 
@@ -408,8 +377,6 @@ contains
         real(8) :: rx_j, ry_j, R_ij
         real(8) :: rfrac_num, rfrac_den
         real(8) :: router_x_j, router_y_j
-        real(8) :: a1, b1, c1, s1, V1
-        real(8) :: a2, b2, c2, s2, V2
         real(8) :: eps
         real(8), allocatable :: radialR_x(:), radialR_y(:)
 
@@ -496,20 +463,10 @@ contains
                 grid%xc(i,j) = 0.25d0*(grid%x(i,j) + grid%x(i+1,j) + grid%x(i,j+1) + grid%x(i+1,j+1))
                 grid%yc(i,j) = 0.25d0*(grid%y(i,j) + grid%y(i+1,j) + grid%y(i,j+1) + grid%y(i+1,j+1))
 
-                ! Triangulate the quad into two triangles and compute areas
-                a1 = sqrt((grid%x(i+1,j) - grid%x(i,j))**2 + (grid%y(i+1,j) - grid%y(i,j))**2)
-                b1 = sqrt((grid%x(i+1,j+1) - grid%x(i,j))**2 + (grid%y(i+1,j+1) - grid%y(i,j))**2)
-                c1 = sqrt((grid%x(i+1,j+1) - grid%x(i+1,j))**2 + (grid%y(i+1,j+1) - grid%y(i+1,j))**2)
-                s1 = (a1 + b1 + c1) / 2.0d0
-                V1 = sqrt(max(0.0d0, s1*(s1-a1)*(s1-b1)*(s1-c1)))
-
-                a2 = sqrt((grid%x(i,j+1) - grid%x(i,j))**2 + (grid%y(i,j+1) - grid%y(i,j))**2)
-                b2 = b1
-                c2 = sqrt((grid%x(i+1,j+1) - grid%x(i,j+1))**2 + (grid%y(i+1,j+1) - grid%y(i,j+1))**2)
-                s2 = (a2 + b2 + c2) / 2.0d0
-                V2 = sqrt(max(0.0d0, s2*(s2-a2)*(s2-b2)*(s2-c2)))
-
-                grid%vol(i, j) = V1 + V2
+                grid%vol(i, j) = quad_cell_volume(grid%x(i,j),   grid%y(i,j),   &
+                                                   grid%x(i+1,j), grid%y(i+1,j), &
+                                                   grid%x(i,j+1), grid%y(i,j+1), &
+                                                   grid%x(i+1,j+1), grid%y(i+1,j+1))
             end do
         end do
 
@@ -555,9 +512,8 @@ contains
     subroutine unwrapgrid(grid, ugrid)
         implicit none
         type(GridType), intent(in)   :: grid
-        type(UGridType), intent(out) :: ugrid
-        integer                      :: nn, nf, nc 
-        real(8), allocatable         :: xce(:,:)
+        type(grid_t), intent(out) :: ugrid
+        integer                      :: nn, nff, nel
         integer :: i, j, global_index, Nx, Ny
 
         Nx = grid%Nx
@@ -568,9 +524,9 @@ contains
         allocate(ugrid%ic(Nx*Ny))
         allocate(ugrid%jc(Nx*Ny))
 
-        ugrid%nn = (Nx+1) * (Ny+1)
-        ugrid%nf = (Nx) * (Ny+1) + (Nx+1) * (Ny)
-        ugrid%nc = Nx * Ny
+        ugrid%nn  = (Nx+1) * (Ny+1)
+        ugrid%nff = (Nx) * (Ny+1) + (Nx+1) * (Ny)
+        ugrid%nel = Nx * Ny
 
 
         ! Create array of cell centroids
@@ -599,15 +555,15 @@ contains
     subroutine faceinfo(grid, ugrid, face, zn_i, zn_j, ftype_i, ftype_j)
         implicit none
         type(GridType), intent(in)      :: grid
-        type(UGridType), intent(inout)  :: ugrid
-        type(FaceType), intent(out)     :: face
+        type(grid_t), intent(inout)  :: ugrid
+        type(face_t), intent(out)     :: face
 
-        integer :: Nx, Ny, nf
+        integer :: Nx, Ny, nff
         integer :: i, j, numface, k
         real(8), allocatable :: dx_i(:,:), dy_i(:,:), S_i(:,:), nx_i(:,:), ny_i(:,:), fcx_i(:,:), fcy_i(:,:)
         real(8), allocatable :: dx_j(:,:), dy_j(:,:), S_j(:,:), nx_j(:,:), ny_j(:,:), fcx_j(:,:), fcy_j(:,:)
         integer, intent(in)  :: ftype_i(:,:), ftype_j(:,:), zn_i(:,:), zn_j(:,:)
-        integer :: idx(ugrid%nf), p, q, tmpi
+        integer :: idx(ugrid%nff), p, q, tmpi
         real(8) :: tmpr
         ! Now create sorted copies
         real(8), allocatable :: Sf2(:), nx2(:), ny2(:), fcx2(:), fcy2(:)
@@ -616,7 +572,7 @@ contains
 
         Nx = grid%Nx
         Ny = grid%Ny
-        nf = ugrid%nf
+        nff = ugrid%nff
 
         ! allocate face-storage sized to face counts:
         allocate(dx_i(Nx+1,Ny), dy_i(Nx+1,Ny), S_i(Nx+1,Ny))
@@ -625,7 +581,7 @@ contains
         allocate(dx_j(Nx,Ny+1), dy_j(Nx,Ny+1), S_j(Nx,Ny+1))
         allocate(nx_j(Nx,Ny+1), ny_j(Nx,Ny+1), fcx_j(Nx,Ny+1), fcy_j(Nx,Ny+1))
 
-        allocate(face%Sf(nf), face%nx(nf), face%ny(nf), face%fcx(nf), face%fcy(nf), face%zn(nf), face%ftype(nf), face%orig_id(nf))
+        allocate(face%Sf(nff), face%nx(nff), face%ny(nff), face%fcx(nff), face%fcy(nff), face%zn(nff), face%ftype(nff), face%orig_id(nff))
 
         !--- Compute i-faces (vertical) (i = 1..Nx+1, j = 1..Ny)
         do j = 1, Ny
@@ -713,19 +669,19 @@ contains
             if (face%zn(i) == 0) k = k + 1
         end do
         ugrid%nif = k
-        ugrid%ng  = numface - k
+        ugrid%nbf = numface - k
 
         !==============================================================
         ! Sort faces: interior (zn=0) first, then by ascending zn
         !==============================================================
         ! Create index list
-        do p = 1, nf
+        do p = 1, nff
             idx(p) = p
         end do
 
         ! Sort index list by (zn, original_index) using simple stable bubble-sort
-        do p = 1, nf-1
-            do q = p+1, nf
+        do p = 1, nff-1
+            do q = p+1, nff
                 if ( (face%zn(idx(p)) > face%zn(idx(q))) ) then
                     tmpi    = idx(p)
                     idx(p)  = idx(q)
@@ -734,9 +690,9 @@ contains
             end do
         end do
 
-        allocate(Sf2(nf), nx2(nf), ny2(nf), fcx2(nf), fcy2(nf), zn2(nf), ftype2(nf), orig2(nf))
+        allocate(Sf2(nff), nx2(nff), ny2(nff), fcx2(nff), fcy2(nff), zn2(nff), ftype2(nff), orig2(nff))
 
-        do p = 1, nf
+        do p = 1, nff
             Sf2(p)    = face%Sf(   idx(p) )
             nx2(p)    = face%nx(   idx(p) )
             ny2(p)    = face%ny(   idx(p) )
@@ -770,72 +726,72 @@ contains
     subroutine gridconn(grid, ugrid, face, cconn)
         implicit none
         type(GridType), intent(in)  :: grid
-        type(UGridType), intent(in) :: ugrid
-        type(FaceType), intent(in)  :: face
-        type(CellConn), intent(out) :: cconn
-        integer :: Nx, Ny, nc, nf, i, orig_id, sorted_id
+        type(grid_t), intent(in) :: ugrid
+        type(face_t), intent(in)  :: face
+        type(cell_conn_t), intent(out) :: cconn
+        integer :: Nx, Ny, nel, nff, i, orig_id, sorted_id
         integer, allocatable :: orig_to_sorted(:)
 
         Nx = grid%Nx
         Ny = grid%Ny
-        nc = ugrid%nc
-        nf = ugrid%nf
+        nel = ugrid%nel
+        nff = ugrid%nff
 
         ! Create reverse mapping: original face ID -> sorted face ID
-        allocate(orig_to_sorted(nf))
-        do sorted_id = 1, nf
+        allocate(orig_to_sorted(nff))
+        do sorted_id = 1, nff
             orig_id = face%orig_id(sorted_id)
             orig_to_sorted(orig_id) = sorted_id
         end do
 
-        allocate(cconn%global_index(nc), cconn%faceL(nc), cconn%faceR(nc), cconn%faceB(nc), cconn%faceT(nc))
+        allocate(cconn%global_index(nel), cconn%faceL(nel), cconn%faceR(nel), cconn%faceB(nel), cconn%faceT(nel))
 
         ! Loop over all cells and store the sorted face IDs of all 4 faces (L-R-B-T)
-        do i = 1, nc
+        do i = 1, nel
             cconn%global_index(i) = i
-            
+
             ! Compute original face IDs
             orig_id = (Nx+1) * (ugrid%jc(i) - 1) + ugrid%ic(i)
             cconn%faceL(i) = orig_to_sorted(orig_id)
-            
+
             cconn%faceR(i) = orig_to_sorted(orig_id + 1)
-            
+
             orig_id = (Nx+1) * Ny + (ugrid%jc(i)-1)*Nx + ugrid%ic(i)
             cconn%faceB(i) = orig_to_sorted(orig_id)
-            
+
             orig_id = (Nx+1) * Ny + (ugrid%jc(i))*Nx + ugrid%ic(i)
             cconn%faceT(i) = orig_to_sorted(orig_id)
         end do
 
         open(22, file='gridconn.dat', status='replace', action='write')
         write(22, '(A)') 'Cell  Global_Index  faceL  faceR  faceB  faceT'
-        do i = 1, nc
+        do i = 1, nel
             write(22, '(6I8)') i, cconn%global_index(i), &
                 cconn%faceL(i), cconn%faceR(i), &
                 cconn%faceB(i), cconn%faceT(i)
         end do
         close(22)
-        
+
         deallocate(orig_to_sorted)
 
     end subroutine gridconn
 
     subroutine cell2cell(ugrid, face, cconn, fconn)
         implicit none
-        type(UGridType), intent(in)   :: ugrid
-        type(FaceType), intent(in)    :: face
-        type(FaceConn), intent(in)    :: fconn
-        type(CellConn), intent(inout) :: cconn
-        integer :: nc, i, fL, fR, fT, fB
+        type(grid_t), intent(in)   :: ugrid
+        type(face_t), intent(in)    :: face
+        type(face_conn_t), intent(in)    :: fconn
+        type(cell_conn_t), intent(inout) :: cconn
+        integer :: nel, i, fL, fR, fT, fB
         integer :: CL, CR, CT, CB, CLL, CRR, CTT, CBB
         integer :: fLL, fRR, fTT, fBB
 
-        nc = ugrid%nc
+        nel = ugrid%nel
 
         ! Allocate the neighbor arrays
-        allocate(cconn%CL(nc), cconn%CR(nc), cconn%CT(nc), cconn%CB(nc))
-        allocate(cconn%CLL(nc), cconn%CRR(nc), cconn%CTT(nc), cconn%CBB(nc))
-        allocate(cconn%fLL(nc), cconn%fRR(nc), cconn%fTT(nc), cconn%fBB(nc))
+        allocate(cconn%CL(nel), cconn%CR(nel), cconn%CT(nel), cconn%CB(nel))
+        allocate(cconn%CLL(nel), cconn%CRR(nel), cconn%CTT(nel), cconn%CBB(nel))
+        allocate(cconn%fLL(nel), cconn%fRR(nel), cconn%fTT(nel), cconn%fBB(nel))
 
         ! Initialize all to -999 (sentinel for non-existent)
         cconn%CL = -999; cconn%CR = -999; cconn%CT = -999; cconn%CB = -999
@@ -843,7 +799,7 @@ contains
         cconn%fLL = -999; cconn%fRR = -999; cconn%fTT = -999; cconn%fBB = -999
 
         ! Loop over all cells and determine neighboring cells
-        do i = 1, nc
+        do i = 1, nel
             ! Get the sorted face indices for this cell
             fL = cconn%faceL(i)
             fR = cconn%faceR(i)
@@ -985,7 +941,7 @@ contains
             'Cell','CL','CR','CT','CB','CLL','CRR','CTT','CBB','fL','fR','fT','fB','fLL','fRR','fTT','fBB'
 
         ! Data: use I6 for integers, 1 space between columns
-        do i = 1, nc
+        do i = 1, nel
             write(24, '(17I7)') i, cconn%CL(i), cconn%CR(i), cconn%CT(i), cconn%CB(i), &
                                 cconn%CLL(i), cconn%CRR(i), cconn%CTT(i), cconn%CBB(i), &
                                 cconn%faceL(i), cconn%faceR(i), cconn%faceT(i), cconn%faceB(i), &
@@ -999,20 +955,20 @@ contains
     subroutine faceconncart(grid, ugrid, face, fconn)
         implicit none
         type(GridType), intent(in) :: grid
-        type(UGridType), intent(in) :: ugrid
-        type(FaceType), intent(in) :: face
-        type(FaceConn), intent(out):: fconn
+        type(grid_t), intent(in) :: ugrid
+        type(face_t), intent(in) :: face
+        type(face_conn_t), intent(out):: fconn
 
-        integer :: Nx, Ny, nf
+        integer :: Nx, Ny, nff
         integer :: i, j, nat_id, sorted_id, nat2
 
         Nx = grid%Nx
         Ny = grid%Ny
-        nf = ugrid%nf
+        nff = ugrid%nff
 
-        allocate(fconn%CL(nf), fconn%CR(nf))
+        allocate(fconn%CL(nff), fconn%CR(nff))
 
-        do sorted_id = 1, nf
+        do sorted_id = 1, nff
             nat_id = face%orig_id(sorted_id)
 
             if (nat_id <= (Nx+1)*Ny) then
@@ -1050,34 +1006,34 @@ contains
             end if
         end do
 
-        open(23, file='faceconn.dat', status='replace', action='write') 
-        do i = 1, nf
+        open(23, file='faceconn.dat', status='replace', action='write')
+        do i = 1, nff
             write(23, *) i, face%orig_id(i), fconn%CL(i), fconn%CR(i)
-        end do 
+        end do
         close(23)
     end subroutine
 
     subroutine face_neighbors(ugrid, face, fconn, cconn, fneigh)
         implicit none
-        type(UGridType), intent(in)  :: ugrid
-        type(FaceType), intent(in)   :: face
-        type(FaceConn), intent(in)   :: fconn
-        type(CellConn), intent(in)   :: cconn
+        type(grid_t), intent(in)  :: ugrid
+        type(face_t), intent(in)   :: face
+        type(face_conn_t), intent(in)   :: fconn
+        type(cell_conn_t), intent(in)   :: cconn
         type(FaceNeighbors), intent(out) :: fneigh
-            
-        integer :: i, nf, CL, CR
-            
-        nf = ugrid%nf
-            
-        allocate(fneigh%face_index(nf))
-        allocate(fneigh%CL(nf), fneigh%CR(nf))
-        allocate(fneigh%CLL(nf), fneigh%CRR(nf))
-            
+
+        integer :: i, nff, CL, CR
+
+        nff = ugrid%nff
+
+        allocate(fneigh%face_index(nff))
+        allocate(fneigh%CL(nff), fneigh%CR(nff))
+        allocate(fneigh%CLL(nff), fneigh%CRR(nff))
+
         fneigh%CLL(:) = -999
         fneigh%CRR(:) = -999
-            
-        do i = 1, nf
-                
+
+        do i = 1, nff
+
             CL = fconn%CL(i)
             CR = fconn%CR(i)
 
@@ -1142,16 +1098,16 @@ contains
             end if
 
         end do
-            
+
         open(25, file='face_neighbors.dat', status='replace', action='write')
         write(25, '(A)') '     Face   CL    CR    CLL   CRR   ftype'
-        do i = 1, nf
+        do i = 1, nff
             write(25, '(6I7)') i, fneigh%CL(i), fneigh%CR(i), &
                             fneigh%CLL(i), fneigh%CRR(i), face%ftype(i)
         end do
         close(25)
-            
+
     end subroutine face_neighbors
 
 
-end module makegrid
+end module grid_io

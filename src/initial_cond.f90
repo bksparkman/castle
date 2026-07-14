@@ -1,5 +1,5 @@
 module initial_cond
-    use makegrid
+    use grid_io
     implicit none
 
     contains
@@ -18,9 +18,9 @@ module initial_cond
     ! uL/uR are velocities ALONG the tube axis.
     subroutine initialize_Sod(ugrid, BigU, gamma, rhoL, uL, PL, rhoR, uR, PR, xsplit, theta_deg)
         implicit none
-        type(UGridType)      :: ugrid
+        type(grid_t)      :: ugrid
         real(8), intent(in)  :: gamma, rhoL, uL, PL, rhoR, uR, PR, xsplit, theta_deg
-        real(8), intent(out) :: BigU(ne,ugrid%nc)
+        real(8), intent(out) :: BigU(ne,ugrid%nel)
         real(8) :: th, ct, st, xax, r, p, ua, u, v, E
         integer :: i
 
@@ -28,7 +28,7 @@ module initial_cond
         ct = cos(th)
         st = sin(th)
 
-        do i = 1, ugrid%nc
+        do i = 1, ugrid%nel
             xax = ugrid%xce(1,i)*ct + ugrid%xce(2,i)*st
             if (xax < xsplit) then
                 r  = rhoL
@@ -51,14 +51,14 @@ module initial_cond
 
     subroutine initialize_Ramp(ugrid, BigU, r0, P0, gamma, M)
         implicit none
-        type(UGridType)      :: ugrid
+        type(grid_t)      :: ugrid
         real(8), intent(in)  :: r0, P0, gamma, M
-        real(8), intent(out) :: BigU(ne,ugrid%nc)
-        real(8) :: r(ugrid%nc), p(ugrid%nc), u(ugrid%nc), v(ugrid%nc), velmag(ugrid%nc), c(ugrid%nc), E(ugrid%nc), x(ugrid%nc)
+        real(8), intent(out) :: BigU(ne,ugrid%nel)
+        real(8) :: r(ugrid%nel), p(ugrid%nel), u(ugrid%nel), v(ugrid%nel), velmag(ugrid%nel), c(ugrid%nel), E(ugrid%nel), x(ugrid%nel)
         integer :: i, nel
 
         x(:) = ugrid%xce(1,:)
-        nel  = ugrid%nc
+        nel  = ugrid%nel
 
         ! Ramp
         do i = 1, nel
@@ -89,9 +89,9 @@ module initial_cond
     ! decays at (14/3) nu k^2 instead (its spurious cross-term stress).
     subroutine initialize_TG(ugrid, BigU, gamma, r0, P0, M, Lx)
         implicit none
-        type(UGridType)      :: ugrid
+        type(grid_t)      :: ugrid
         real(8), intent(in)  :: gamma, r0, P0, M, Lx
-        real(8), intent(out) :: BigU(ne,ugrid%nc)
+        real(8), intent(out) :: BigU(ne,ugrid%nel)
         real(8) :: kw, a0, U0, x, y, u, v, p
         integer :: i
 
@@ -99,7 +99,7 @@ module initial_cond
         a0 = sqrt(gamma * P0 / r0)
         U0 = M * a0
 
-        do i = 1, ugrid%nc
+        do i = 1, ugrid%nel
             x = ugrid%xce(1,i)
             y = ugrid%xce(2,i)
             u = U0 * sin(kw*x) * cos(kw*y)
@@ -114,13 +114,13 @@ module initial_cond
 
     subroutine initialize_cyl(ugrid, BigU, r0, P0, gamma, M)
         implicit none
-        type(UGridType)      :: ugrid
+        type(grid_t)      :: ugrid
         real(8), intent(in)  :: r0, P0, gamma, M
-        real(8), intent(out) :: BigU(ne,ugrid%nc)
-        real(8) :: r(ugrid%nc), p(ugrid%nc), u(ugrid%nc), v(ugrid%nc), velmag(ugrid%nc), c(ugrid%nc), E(ugrid%nc)
+        real(8), intent(out) :: BigU(ne,ugrid%nel)
+        real(8) :: r(ugrid%nel), p(ugrid%nel), u(ugrid%nel), v(ugrid%nel), velmag(ugrid%nel), c(ugrid%nel), E(ugrid%nel)
         integer :: i, nel
 
-        nel = ugrid%nc
+        nel = ugrid%nel
 
         ! Cylinder
         do i = 1, nel

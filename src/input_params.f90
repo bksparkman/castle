@@ -1,5 +1,5 @@
 module input_params
-    use makegrid, only: Rgas
+    use grid_io, only: Rgas
     implicit none
 
     type GridParams
