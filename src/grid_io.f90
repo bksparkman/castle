@@ -33,10 +33,28 @@ module grid_io
     type :: face_t
         real(8), allocatable :: ss(:)        ! face measure: length in 2D, area in 3D
         real(8), allocatable :: nx(:), ny(:), nz(:) ! face normal components; nz==0 for 2D
-        real(8), allocatable :: fcx(:), fcy(:), fcz(:)  ! face centroid; fcz==0 for 2D
+        real(8), allocatable :: xcf(:,:)      ! (3,nff): face centroid; row 3 (z) is 0 for 2D
         integer, allocatable :: zn(:)         ! Which zone the boundary is on
         integer, allocatable :: ftype(:)         ! What type of boundary condition should be applied to faces at this zone
         integer, allocatable :: orig_id(:)
+        ! (2,2,nff): higher-order/second-neighbor element info per face, per
+        ! side (side=1 -> CL side, side=2 -> CR side; -1/absent for a
+        ! boundary face's missing CR side):
+        !   ihop(1,side,f) = gradient-formulation flag: 1 = a genuine
+        !                    interior "one more hop" cell exists (usable for
+        !                    a structured/higher-order reconstruction), 0 =
+        !                    that direction hits a domain boundary, caller
+        !                    must fall back to an unstructured/one-sided
+        !                    treatment (today, WLSQ -- see recon_muscl).
+        !   ihop(2,side,f) = the hop cell index when ihop(1,..)==1 (the
+        !                    replacement for the old CLL/CRR/CBB/CTT scheme,
+        !                    now stored per-face instead of per-cell since
+        !                    that's how it's actually consumed); -999 when
+        !                    ihop(1,..)==0.
+        ! Which formulation a "1" actually selects is not decided yet
+        ! (deliberately deferred -- only unstructured WLSQ gradients exist
+        ! today); the flag just records where a structured hop is available.
+        integer, allocatable :: ihop(:,:,:)
     end type face_t
 
 type :: cell_conn_t
@@ -45,10 +63,6 @@ type :: cell_conn_t
         integer, allocatable :: faceL(:), faceR(:), faceB(:), faceT(:), faceK1(:), faceK2(:)
         ! First neighbor cells
         integer, allocatable :: CL(:), CR(:), CB(:), CT(:), CK1(:), CK2(:)
-        ! Second neighbor faces
-        integer, allocatable :: fLL(:), fRR(:), fBB(:), fTT(:), fKK1(:), fKK2(:)
-        ! Second neighbor cells
-        integer, allocatable :: CLL(:), CRR(:), CBB(:), CTT(:), CKK1(:), CKK2(:)
     end type cell_conn_t
 
     type :: face_conn_t
@@ -68,13 +82,6 @@ type :: cell_conn_t
         real(8), allocatable :: xc(:,:,:), yc(:,:,:), zc(:,:,:)   ! Cell centers
         real(8), allocatable :: vol(:,:,:)                        ! Cell volumes
     end type Grid3DType
-
-    type :: FaceNeighbors
-        ! For each face, store the cells needed for MUSCL reconstruction
-        ! CL, CR are the immediate left/right cells (already in FaceConn)
-        ! CLL, CRR are the second neighbors needed for slope calculation
-        integer, allocatable :: face_index(:), CL(:), CR(:), CLL(:), CRR(:)  ! (nff): second neighbors
-    end type FaceNeighbors
 
 contains
 
@@ -728,7 +735,8 @@ contains
         integer :: Nx, Ny, Nz, i, j, k, numface, nff
         integer :: idx(ugrid%nff), p, q, tmpi
         real(8) :: nx1,ny1,nz1, area1, fcx1,fcy1,fcz1
-        real(8), allocatable :: ss2(:), nx2(:), ny2(:), nz2(:), fcx2(:), fcy2(:), fcz2(:)
+        real(8), allocatable :: ss2(:), nx2(:), ny2(:), nz2(:)
+        real(8), allocatable :: xcf2(:,:)
         integer, allocatable :: zn2(:), ftype2(:), orig2(:)
         integer :: iu
 
@@ -736,7 +744,7 @@ contains
         nff = ugrid%nff
 
         allocate(face%ss(nff), face%nx(nff), face%ny(nff), face%nz(nff))
-        allocate(face%fcx(nff), face%fcy(nff), face%fcz(nff))
+        allocate(face%xcf(3,nff))
         allocate(face%zn(nff), face%ftype(nff), face%orig_id(nff))
 
         numface = 0
@@ -757,7 +765,7 @@ contains
                     numface = numface + 1
                     face%ss(numface) = area1
                     face%nx(numface) = nx1;  face%ny(numface) = ny1;  face%nz(numface) = nz1
-                    face%fcx(numface) = fcx1;  face%fcy(numface) = fcy1;  face%fcz(numface) = fcz1
+                    face%xcf(1,numface) = fcx1;  face%xcf(2,numface) = fcy1;  face%xcf(3,numface) = fcz1
                     face%zn(numface)    = zn_i(i,j,k)
                     face%ftype(numface) = ftype_i(i,j,k)
                     face%orig_id(numface) = numface
@@ -781,7 +789,7 @@ contains
                     numface = numface + 1
                     face%ss(numface) = area1
                     face%nx(numface) = nx1;  face%ny(numface) = ny1;  face%nz(numface) = nz1
-                    face%fcx(numface) = fcx1;  face%fcy(numface) = fcy1;  face%fcz(numface) = fcz1
+                    face%xcf(1,numface) = fcx1;  face%xcf(2,numface) = fcy1;  face%xcf(3,numface) = fcz1
                     face%zn(numface)    = zn_j(i,j,k)
                     face%ftype(numface) = ftype_j(i,j,k)
                     face%orig_id(numface) = numface
@@ -805,7 +813,7 @@ contains
                     numface = numface + 1
                     face%ss(numface) = area1
                     face%nx(numface) = nx1;  face%ny(numface) = ny1;  face%nz(numface) = nz1
-                    face%fcx(numface) = fcx1;  face%fcy(numface) = fcy1;  face%fcz(numface) = fcz1
+                    face%xcf(1,numface) = fcx1;  face%xcf(2,numface) = fcy1;  face%xcf(3,numface) = fcz1
                     face%zn(numface)    = zn_k(i,j,k)
                     face%ftype(numface) = ftype_k(i,j,k)
                     face%orig_id(numface) = numface
@@ -836,22 +844,22 @@ contains
             end do
         end do
 
-        allocate(ss2(nff), nx2(nff), ny2(nff), nz2(nff), fcx2(nff), fcy2(nff), fcz2(nff))
+        allocate(ss2(nff), nx2(nff), ny2(nff), nz2(nff), xcf2(3,nff))
         allocate(zn2(nff), ftype2(nff), orig2(nff))
         do p = 1, nff
             ss2(p)  = face%ss(idx(p));  nx2(p) = face%nx(idx(p));  ny2(p) = face%ny(idx(p));  nz2(p) = face%nz(idx(p))
-            fcx2(p) = face%fcx(idx(p)); fcy2(p) = face%fcy(idx(p)); fcz2(p) = face%fcz(idx(p))
+            xcf2(:,p) = face%xcf(:,idx(p))
             zn2(p)    = face%zn(idx(p))
             ftype2(p) = face%ftype(idx(p))
             orig2(p)  = face%orig_id(idx(p))
         end do
         face%ss = ss2;  face%nx = nx2;  face%ny = ny2;  face%nz = nz2
-        face%fcx = fcx2;  face%fcy = fcy2;  face%fcz = fcz2
+        face%xcf = xcf2
         face%zn = zn2;  face%ftype = ftype2;  face%orig_id = orig2
 
         open(newunit=iu, file='faces_3d.dat', status='replace', action='write')
         do i = 1, numface
-            write(iu, *) i, face%ss(i), face%fcx(i), face%fcy(i), face%fcz(i), &
+            write(iu, *) i, face%ss(i), face%xcf(1,i), face%xcf(2,i), face%xcf(3,i), &
                          face%nx(i), face%ny(i), face%nz(i), face%zn(i), face%ftype(i)
         end do
         close(iu)
@@ -872,7 +880,8 @@ contains
         integer :: idx(ugrid%nff), p, q, tmpi
         real(8) :: tmpr
         ! Now create sorted copies
-        real(8), allocatable :: ss2(:), nx2(:), ny2(:), fcx2(:), fcy2(:)
+        real(8), allocatable :: ss2(:), nx2(:), ny2(:)
+        real(8), allocatable :: xcf2(:,:)
         integer, allocatable :: zn2(:), ftype2(:), orig2(:)
 
 
@@ -887,9 +896,9 @@ contains
         allocate(dx_j(Nx,Ny+1), dy_j(Nx,Ny+1), S_j(Nx,Ny+1))
         allocate(nx_j(Nx,Ny+1), ny_j(Nx,Ny+1), fcx_j(Nx,Ny+1), fcy_j(Nx,Ny+1))
 
-        allocate(face%ss(nff), face%nx(nff), face%ny(nff), face%nz(nff), face%fcx(nff), face%fcy(nff), face%fcz(nff), face%zn(nff), face%ftype(nff), face%orig_id(nff))
+        allocate(face%ss(nff), face%nx(nff), face%ny(nff), face%nz(nff), face%xcf(3,nff), face%zn(nff), face%ftype(nff), face%orig_id(nff))
         face%nz(:)  = 0.0d0
-        face%fcz(:) = 0.0d0
+        face%xcf(3,:) = 0.0d0
 
         !--- Compute i-faces (vertical) (i = 1..Nx+1, j = 1..Ny)
         do j = 1, Ny
@@ -948,8 +957,8 @@ contains
                 face%ss(numface)    = S_i(i,j)
                 face%nx(numface)    = nx_i(i,j)
                 face%ny(numface)    = ny_i(i,j)
-                face%fcx(numface)   = fcx_i(i,j)
-                face%fcy(numface)   = fcy_i(i,j)
+                face%xcf(1,numface) = fcx_i(i,j)
+                face%xcf(2,numface) = fcy_i(i,j)
                 face%zn(numface)    = zn_i(i,j)
                 face%ftype(numface) = ftype_i(i,j)
                 face%orig_id(numface) = numface
@@ -963,8 +972,8 @@ contains
                 face%ss(numface)    = S_j(i,j)
                 face%nx(numface)    = nx_j(i,j)
                 face%ny(numface)    = ny_j(i,j)
-                face%fcx(numface)   = fcx_j(i,j)
-                face%fcy(numface)   = fcy_j(i,j)
+                face%xcf(1,numface) = fcx_j(i,j)
+                face%xcf(2,numface) = fcy_j(i,j)
                 face%zn(numface)    = zn_j(i,j)
                 face%ftype(numface) = ftype_j(i,j)
                 face%orig_id(numface) = numface
@@ -998,14 +1007,13 @@ contains
             end do
         end do
 
-        allocate(ss2(nff), nx2(nff), ny2(nff), fcx2(nff), fcy2(nff), zn2(nff), ftype2(nff), orig2(nff))
+        allocate(ss2(nff), nx2(nff), ny2(nff), xcf2(3,nff), zn2(nff), ftype2(nff), orig2(nff))
 
         do p = 1, nff
             ss2(p)    = face%ss(   idx(p) )
             nx2(p)    = face%nx(   idx(p) )
             ny2(p)    = face%ny(   idx(p) )
-            fcx2(p)   = face%fcx(  idx(p) )
-            fcy2(p)   = face%fcy(  idx(p) )
+            xcf2(:,p) = face%xcf(:,idx(p) )
             zn2(p)    = face%zn(   idx(p) )
             ftype2(p) = face%ftype(idx(p) )
             orig2(p) = face%orig_id(idx(p))
@@ -1015,8 +1023,7 @@ contains
         face%ss    = ss2
         face%nx    = nx2
         face%ny    = ny2
-        face%fcx   = fcx2
-        face%fcy   = fcy2
+        face%xcf   = xcf2
         face%zn    = zn2
         face%ftype = ftype2
         face%orig_id = orig2
@@ -1024,7 +1031,7 @@ contains
         !--- Debugging output
         open(33, file='faces.dat', status='replace', action='write')
         do i = 1, numface
-            write(33, *) i, face%ss(i), face%fcx(i), face%fcy(i), face%nx(i), face%ny(i), face%zn(i), face%ftype(i)
+            write(33, *) i, face%ss(i), face%xcf(1,i), face%xcf(2,i), face%nx(i), face%ny(i), face%zn(i), face%ftype(i)
         end do
         close(33)
 
@@ -1084,6 +1091,12 @@ contains
 
     end subroutine gridconn
 
+    ! First-neighbor cells only (CL/CR/CB/CT). The old second-neighbor
+    ! computation (CLL/CRR/CBB/CTT) was dead code -- computed here but never
+    ! read by any consumer since Stage 8 replaced the CLL/CRR MUSCL stencil
+    ! with WLSQ-gradient reconstruction (see recon_muscl). That "one more
+    ! hop" info now lives per-face in face%ihop instead (build_ihop below),
+    ! matching how it's actually consumed.
     subroutine cell2cell(ugrid, face, cconn, fconn)
         implicit none
         type(grid_t), intent(in)   :: ugrid
@@ -1091,171 +1104,70 @@ contains
         type(face_conn_t), intent(in)    :: fconn
         type(cell_conn_t), intent(inout) :: cconn
         integer :: nel, i, fL, fR, fT, fB
-        integer :: CL, CR, CT, CB, CLL, CRR, CTT, CBB
-        integer :: fLL, fRR, fTT, fBB
+        integer :: CL, CR, CT, CB
 
         nel = ugrid%nel
 
-        ! Allocate the neighbor arrays
         allocate(cconn%CL(nel), cconn%CR(nel), cconn%CT(nel), cconn%CB(nel))
-        allocate(cconn%CLL(nel), cconn%CRR(nel), cconn%CTT(nel), cconn%CBB(nel))
-        allocate(cconn%fLL(nel), cconn%fRR(nel), cconn%fTT(nel), cconn%fBB(nel))
-
-        ! Initialize all to -999 (sentinel for non-existent)
         cconn%CL = -999; cconn%CR = -999; cconn%CT = -999; cconn%CB = -999
-        cconn%CLL = -999; cconn%CRR = -999; cconn%CTT = -999; cconn%CBB = -999
-        cconn%fLL = -999; cconn%fRR = -999; cconn%fTT = -999; cconn%fBB = -999
 
-        ! Loop over all cells and determine neighboring cells
         do i = 1, nel
-            ! Get the sorted face indices for this cell
             fL = cconn%faceL(i)
             fR = cconn%faceR(i)
             fT = cconn%faceT(i)
             fB = cconn%faceB(i)
 
-            !========================================
-            ! LEFT NEIGHBOR (CL)
-            !========================================
             if (face%ftype(fL) /= 0) then
-                ! Boundary face - no left neighbor (or use ghost cell index)
-                CL = fL  ! or could use fL to indicate ghost cell
-                fLL = -999
-                CLL = -999
+                CL = fL  ! boundary: ghost-cell sentinel is the face's own index
             else
-                ! Interior face - current cell should be CR of this face
                 if (fconn%CR(fL) == i) then
                     CL = fconn%CL(fL)
-                    ! Now get CL's left face and neighbor
-                    fLL = cconn%faceL(CL)
-                    if (face%ftype(fLL) /= 0) then
-                        CLL = fLL  ! CL is on a boundary
-                    else
-                        if (fconn%CR(fLL) == CL) then
-                            CLL = fconn%CL(fLL)
-                        else
-                            CLL = -999  ! Error case
-                        end if
-                    end if
                 else
-                    CL = -999  ! Error: connectivity mismatch
-                    fLL = -999
-                    CLL = -999
+                    CL = -999  ! connectivity mismatch
                 end if
             end if
 
-            !========================================
-            ! RIGHT NEIGHBOR (CR)
-            !========================================
             if (face%ftype(fR) /= 0) then
                 CR = fR
-                fRR = -999
-                CRR = -999
             else
                 if (fconn%CL(fR) == i) then
                     CR = fconn%CR(fR)
-                    fRR = cconn%faceR(CR)
-                    if (face%ftype(fRR) /= 0) then
-                        CRR = fRR
-                    else
-                        if (fconn%CL(fRR) == CR) then
-                            CRR = fconn%CR(fRR)
-                        else
-                            CRR = -999
-                        end if
-                    end if
                 else
                     CR = -999
-                    fRR = -999
-                    CRR = -999
                 end if
             end if
 
-            !========================================
-            ! BOTTOM NEIGHBOR (CB)
-            !========================================
             if (face%ftype(fB) /= 0) then
                 CB = fB
-                fBB = -999
-                CBB = -999
             else
                 if (fconn%CR(fB) == i) then
                     CB = fconn%CL(fB)
-                    fBB = cconn%faceB(CB)
-                    if (face%ftype(fBB) /= 0) then
-                        CBB = fBB
-                    else
-                        if (fconn%CR(fBB) == CB) then
-                            CBB = fconn%CL(fBB)
-                        else
-                            CBB = -999
-                        end if
-                    end if
                 else
                     CB = -999
-                    fBB = -999
-                    CBB = -999
                 end if
             end if
 
-            !========================================
-            ! TOP NEIGHBOR (CT)
-            !========================================
             if (face%ftype(fT) /= 0) then
                 CT = fT
-                fTT = -999
-                CTT = -999
             else
                 if (fconn%CL(fT) == i) then
                     CT = fconn%CR(fT)
-                    fTT = cconn%faceT(CT)
-                    if (face%ftype(fTT) /= 0) then
-                        CTT = fTT
-                    else
-                        if (fconn%CL(fTT) == CT) then
-                            CTT = fconn%CR(fTT)
-                        else
-                            CTT = -999
-                        end if
-                    end if
                 else
                     CT = -999
-                    fTT = -999
-                    CTT = -999
                 end if
             end if
 
-            ! Store in arrays
-            cconn%CL(i)  = CL;   cconn%CR(i) = CR
-            cconn%CT(i)  = CT;   cconn%CB(i) = CB
-            cconn%CLL(i) = CLL; cconn%CRR(i) = CRR
-            cconn%CTT(i) = CTT; cconn%CBB(i) = CBB
-            cconn%fLL(i) = fLL; cconn%fRR(i) = fRR
-            cconn%fTT(i) = fTT; cconn%fBB(i) = fBB
-
-            ! Print diagnostics
-            ! print *, 'Cell ', i
-            ! print *, '  faces: L=', fL, ' R=', fR, ' B=', fB, ' T=', fT
-            ! print *, '  1st neighbors: L=', CL, ' R=', CR, ' B=', CB, ' T=', CT
-            ! print *, '  2nd faces:     L=', fLL, ' R=', fRR, ' B=', fBB, ' T=', fTT
-            ! print *, '  2nd neighbors: L=', CLL, ' R=', CRR, ' B=', CBB, ' T=', CTT
+            cconn%CL(i) = CL;  cconn%CR(i) = CR
+            cconn%CT(i) = CT;  cconn%CB(i) = CB
         end do
 
-        ! Write to file with aligned headers and columns
         open(24, file='cell2cell.dat', status='replace', action='write')
-
-        ! Print header with same column widths as data
-        write(24, ' (A6,1X,A6,1X,A6,1X,A6,1X,A6,1X,A6,1X,A6,1X,A6,1X,A6,1X,A6,1X,A6,1X,A6,1X,A6,1X,A6,1X,A6,1X,A6,1X,A6)') &
-            'Cell','CL','CR','CT','CB','CLL','CRR','CTT','CBB','fL','fR','fT','fB','fLL','fRR','fTT','fBB'
-
-        ! Data: use I6 for integers, 1 space between columns
+        write(24, '(A6,1X,A6,1X,A6,1X,A6,1X,A6,1X,A6,1X,A6,1X,A6)') &
+            'Cell','CL','CR','CT','CB','fL','fR','fT'
         do i = 1, nel
-            write(24, '(17I7)') i, cconn%CL(i), cconn%CR(i), cconn%CT(i), cconn%CB(i), &
-                                cconn%CLL(i), cconn%CRR(i), cconn%CTT(i), cconn%CBB(i), &
-                                cconn%faceL(i), cconn%faceR(i), cconn%faceT(i), cconn%faceB(i), &
-                                cconn%fLL(i), cconn%fRR(i), cconn%fTT(i), cconn%fBB(i)
+            write(24, '(9I7)') i, cconn%CL(i), cconn%CR(i), cconn%CT(i), cconn%CB(i), &
+                                cconn%faceL(i), cconn%faceR(i), cconn%faceT(i), cconn%faceB(i)
         end do
-
         close(24)
 
     end subroutine cell2cell
@@ -1314,15 +1226,12 @@ contains
         deallocate(orig_to_sorted)
     end subroutine gridconn3d
 
-    !====================================================================
-    ! 3D counterpart of cell2cell: fills the second-neighbor cells/faces
-    ! (CLL/CRR/CTT/CBB/CKK1/CKK2), identical pattern to the 2D version
-    ! extended with a K1/K2 (k-direction) pair mirroring B/T exactly --
-    ! K1 (lower k) uses the same "current cell is CR of this face" test
-    ! as B (lower j), K2 (upper k) mirrors T (upper j), because faceinfo3d
-    ! gives k-faces the same "CL=lower index, CR=higher index, natural
-    ! direction points from low to high" convention as j-faces.
-    !====================================================================
+    ! 3D counterpart of cell2cell: first-neighbor cells only (CL/CR/CB/CT/
+    ! CK1/CK2). K1 (lower k) mirrors B (lower j): both use the "current cell
+    ! is CR of this face" test; K2 (upper k) mirrors T (upper j), because
+    ! faceinfo3d gives k-faces the same "CL=lower index, CR=higher index"
+    ! convention as j-faces. See cell2cell's comment for why there's no
+    ! second-neighbor (KK1/KK2-style) computation here anymore.
     subroutine cell2cell3d(ugrid, face, cconn, fconn)
         implicit none
         type(grid_t), intent(in)   :: ugrid
@@ -1331,159 +1240,80 @@ contains
         type(cell_conn_t), intent(inout) :: cconn
         integer :: nel, i, fL, fR, fT, fB, fK1, fK2
         integer :: CL, CR, CT, CB, CK1, CK2
-        integer :: CLL, CRR, CTT, CBB, CKK1, CKK2
-        integer :: fLL, fRR, fTT, fBB, fKK1, fKK2
 
         nel = ugrid%nel
 
         allocate(cconn%CL(nel), cconn%CR(nel), cconn%CT(nel), cconn%CB(nel), cconn%CK1(nel), cconn%CK2(nel))
-        allocate(cconn%CLL(nel), cconn%CRR(nel), cconn%CTT(nel), cconn%CBB(nel), cconn%CKK1(nel), cconn%CKK2(nel))
-        allocate(cconn%fLL(nel), cconn%fRR(nel), cconn%fTT(nel), cconn%fBB(nel), cconn%fKK1(nel), cconn%fKK2(nel))
-
         cconn%CL = -999; cconn%CR = -999; cconn%CT = -999; cconn%CB = -999; cconn%CK1 = -999; cconn%CK2 = -999
-        cconn%CLL = -999; cconn%CRR = -999; cconn%CTT = -999; cconn%CBB = -999; cconn%CKK1 = -999; cconn%CKK2 = -999
-        cconn%fLL = -999; cconn%fRR = -999; cconn%fTT = -999; cconn%fBB = -999; cconn%fKK1 = -999; cconn%fKK2 = -999
 
         do i = 1, nel
             fL = cconn%faceL(i);  fR = cconn%faceR(i)
             fT = cconn%faceT(i);  fB = cconn%faceB(i)
             fK1 = cconn%faceK1(i);  fK2 = cconn%faceK2(i)
 
-            !--- LEFT ---
             if (face%ftype(fL) /= 0) then
-                CL = fL;  fLL = -999;  CLL = -999
+                CL = fL
             else
                 if (fconn%CR(fL) == i) then
                     CL = fconn%CL(fL)
-                    fLL = cconn%faceL(CL)
-                    if (face%ftype(fLL) /= 0) then
-                        CLL = fLL
-                    else
-                        if (fconn%CR(fLL) == CL) then
-                            CLL = fconn%CL(fLL)
-                        else
-                            CLL = -999
-                        end if
-                    end if
                 else
-                    CL = -999;  fLL = -999;  CLL = -999
+                    CL = -999
                 end if
             end if
 
-            !--- RIGHT ---
             if (face%ftype(fR) /= 0) then
-                CR = fR;  fRR = -999;  CRR = -999
+                CR = fR
             else
                 if (fconn%CL(fR) == i) then
                     CR = fconn%CR(fR)
-                    fRR = cconn%faceR(CR)
-                    if (face%ftype(fRR) /= 0) then
-                        CRR = fRR
-                    else
-                        if (fconn%CL(fRR) == CR) then
-                            CRR = fconn%CR(fRR)
-                        else
-                            CRR = -999
-                        end if
-                    end if
                 else
-                    CR = -999;  fRR = -999;  CRR = -999
+                    CR = -999
                 end if
             end if
 
-            !--- BOTTOM ---
             if (face%ftype(fB) /= 0) then
-                CB = fB;  fBB = -999;  CBB = -999
+                CB = fB
             else
                 if (fconn%CR(fB) == i) then
                     CB = fconn%CL(fB)
-                    fBB = cconn%faceB(CB)
-                    if (face%ftype(fBB) /= 0) then
-                        CBB = fBB
-                    else
-                        if (fconn%CR(fBB) == CB) then
-                            CBB = fconn%CL(fBB)
-                        else
-                            CBB = -999
-                        end if
-                    end if
                 else
-                    CB = -999;  fBB = -999;  CBB = -999
+                    CB = -999
                 end if
             end if
 
-            !--- TOP ---
             if (face%ftype(fT) /= 0) then
-                CT = fT;  fTT = -999;  CTT = -999
+                CT = fT
             else
                 if (fconn%CL(fT) == i) then
                     CT = fconn%CR(fT)
-                    fTT = cconn%faceT(CT)
-                    if (face%ftype(fTT) /= 0) then
-                        CTT = fTT
-                    else
-                        if (fconn%CL(fTT) == CT) then
-                            CTT = fconn%CR(fTT)
-                        else
-                            CTT = -999
-                        end if
-                    end if
                 else
-                    CT = -999;  fTT = -999;  CTT = -999
+                    CT = -999
                 end if
             end if
 
-            !--- K1 (lower k, mirrors BOTTOM) ---
             if (face%ftype(fK1) /= 0) then
-                CK1 = fK1;  fKK1 = -999;  CKK1 = -999
+                CK1 = fK1
             else
                 if (fconn%CR(fK1) == i) then
                     CK1 = fconn%CL(fK1)
-                    fKK1 = cconn%faceK1(CK1)
-                    if (face%ftype(fKK1) /= 0) then
-                        CKK1 = fKK1
-                    else
-                        if (fconn%CR(fKK1) == CK1) then
-                            CKK1 = fconn%CL(fKK1)
-                        else
-                            CKK1 = -999
-                        end if
-                    end if
                 else
-                    CK1 = -999;  fKK1 = -999;  CKK1 = -999
+                    CK1 = -999
                 end if
             end if
 
-            !--- K2 (upper k, mirrors TOP) ---
             if (face%ftype(fK2) /= 0) then
-                CK2 = fK2;  fKK2 = -999;  CKK2 = -999
+                CK2 = fK2
             else
                 if (fconn%CL(fK2) == i) then
                     CK2 = fconn%CR(fK2)
-                    fKK2 = cconn%faceK2(CK2)
-                    if (face%ftype(fKK2) /= 0) then
-                        CKK2 = fKK2
-                    else
-                        if (fconn%CL(fKK2) == CK2) then
-                            CKK2 = fconn%CR(fKK2)
-                        else
-                            CKK2 = -999
-                        end if
-                    end if
                 else
-                    CK2 = -999;  fKK2 = -999;  CKK2 = -999
+                    CK2 = -999
                 end if
             end if
 
             cconn%CL(i) = CL;   cconn%CR(i) = CR
             cconn%CT(i) = CT;   cconn%CB(i) = CB
             cconn%CK1(i) = CK1; cconn%CK2(i) = CK2
-            cconn%CLL(i) = CLL; cconn%CRR(i) = CRR
-            cconn%CTT(i) = CTT; cconn%CBB(i) = CBB
-            cconn%CKK1(i) = CKK1; cconn%CKK2(i) = CKK2
-            cconn%fLL(i) = fLL; cconn%fRR(i) = fRR
-            cconn%fTT(i) = fTT; cconn%fBB(i) = fBB
-            cconn%fKK1(i) = fKK1; cconn%fKK2(i) = fKK2
         end do
 
     end subroutine cell2cell3d
@@ -1637,101 +1467,151 @@ contains
         close(23)
     end subroutine
 
-    subroutine face_neighbors(ugrid, face, fconn, cconn, fneigh)
+    ! Given cell c and one of its incident faces f_in (2D: 4 directions
+    ! L/R/B/T), find the cell one hop further in the same direction --
+    ! i.e. c's neighbor on the side opposite f_in. valid=1 iff that hop
+    ! lands on a genuine interior cell (checked via the ftype of the face
+    ! actually used for the hop, which is exactly the face cell2cell
+    ! already used to decide whether cconn%C*(c) is a real neighbor or a
+    ! boundary sentinel); valid=0 (c_opp=-999) at a domain boundary.
+    subroutine hop_across_2d(cconn, face, c, f_in, c_opp, valid)
         implicit none
-        type(grid_t), intent(in)  :: ugrid
-        type(face_t), intent(in)   :: face
-        type(face_conn_t), intent(in)   :: fconn
-        type(cell_conn_t), intent(in)   :: cconn
-        type(FaceNeighbors), intent(out) :: fneigh
+        type(cell_conn_t), intent(in) :: cconn
+        type(face_t), intent(in) :: face
+        integer, intent(in) :: c, f_in
+        integer, intent(out) :: c_opp, valid
+        integer :: f_opp
 
-        integer :: i, nff, CL, CR
+        if (cconn%faceL(c) == f_in) then
+            f_opp = cconn%faceR(c);  c_opp = cconn%CR(c)
+        else if (cconn%faceR(c) == f_in) then
+            f_opp = cconn%faceL(c);  c_opp = cconn%CL(c)
+        else if (cconn%faceB(c) == f_in) then
+            f_opp = cconn%faceT(c);  c_opp = cconn%CT(c)
+        else if (cconn%faceT(c) == f_in) then
+            f_opp = cconn%faceB(c);  c_opp = cconn%CB(c)
+        else
+            f_opp = -999;  c_opp = -999
+        end if
+
+        if (f_opp > 0) then
+            valid = merge(1, 0, face%ftype(f_opp) == 0)
+        else
+            valid = 0
+        end if
+        if (valid == 0) c_opp = -999
+    end subroutine hop_across_2d
+
+    ! 3D counterpart of hop_across_2d: same idea over all 6 directions
+    ! (adds K1/K2, mirroring B/T exactly as cell2cell3d does).
+    subroutine hop_across_3d(cconn, face, c, f_in, c_opp, valid)
+        implicit none
+        type(cell_conn_t), intent(in) :: cconn
+        type(face_t), intent(in) :: face
+        integer, intent(in) :: c, f_in
+        integer, intent(out) :: c_opp, valid
+        integer :: f_opp
+
+        if (cconn%faceL(c) == f_in) then
+            f_opp = cconn%faceR(c);  c_opp = cconn%CR(c)
+        else if (cconn%faceR(c) == f_in) then
+            f_opp = cconn%faceL(c);  c_opp = cconn%CL(c)
+        else if (cconn%faceB(c) == f_in) then
+            f_opp = cconn%faceT(c);  c_opp = cconn%CT(c)
+        else if (cconn%faceT(c) == f_in) then
+            f_opp = cconn%faceB(c);  c_opp = cconn%CB(c)
+        else if (cconn%faceK1(c) == f_in) then
+            f_opp = cconn%faceK2(c);  c_opp = cconn%CK2(c)
+        else if (cconn%faceK2(c) == f_in) then
+            f_opp = cconn%faceK1(c);  c_opp = cconn%CK1(c)
+        else
+            f_opp = -999;  c_opp = -999
+        end if
+
+        if (f_opp > 0) then
+            valid = merge(1, 0, face%ftype(f_opp) == 0)
+        else
+            valid = 0
+        end if
+        if (valid == 0) c_opp = -999
+    end subroutine hop_across_3d
+
+    ! Populates face%ihop for a 2D mesh: for each face, one hop beyond CL
+    ! (side 1) and, for interior faces, one hop beyond CR (side 2). This is
+    ! the direct replacement for the old (dead) CLL/CRR/FaceNeighbors
+    ! machinery, restated per-face instead of per-cell since that's how a
+    ! reconstruction scheme actually consumes it.
+    subroutine build_ihop(ugrid, face, fconn, cconn)
+        implicit none
+        type(grid_t), intent(in) :: ugrid
+        type(face_t), intent(inout) :: face
+        type(face_conn_t), intent(in) :: fconn
+        type(cell_conn_t), intent(in) :: cconn
+        integer :: i, nff, CL, CR, c_opp, valid, iu
 
         nff = ugrid%nff
-
-        allocate(fneigh%face_index(nff))
-        allocate(fneigh%CL(nff), fneigh%CR(nff))
-        allocate(fneigh%CLL(nff), fneigh%CRR(nff))
-
-        fneigh%CLL(:) = -999
-        fneigh%CRR(:) = -999
+        allocate(face%ihop(2,2,nff))
+        face%ihop(:,:,:) = 0
+        face%ihop(2,:,:) = -999
 
         do i = 1, nff
-
             CL = fconn%CL(i)
             CR = fconn%CR(i)
 
-            fneigh%CL(i) = CL
-            fneigh%CR(i) = CR
+            call hop_across_2d(cconn, face, CL, i, c_opp, valid)
+            face%ihop(1,1,i) = valid
+            face%ihop(2,1,i) = c_opp
 
-            !=========================================================
-            ! BOUNDARY FACE: only CL exists
-            !=========================================================
-            if (CR == -1) then
-
-                ! Identify which face of CL this is and use opposite neighbor
-                if (cconn%faceL(CL) == i) then
-                    fneigh%CLL(i) = cconn%CR(CL)
-                else if (cconn%faceR(CL) == i) then
-                    fneigh%CLL(i) = cconn%CL(CL)
-                else if (cconn%faceB(CL) == i) then
-                    fneigh%CLL(i) = cconn%CT(CL)
-                else if (cconn%faceT(CL) == i) then
-                    fneigh%CLL(i) = cconn%CB(CL)
-                end if
-
-                fneigh%CRR(i) = -999
-
-            else
-            !=========================================================
-            ! INTERIOR FACE: both CL and CR exist
-            !
-            ! We want:
-            !   CLL = neighbor of CL on the opposite side of face i
-            !   CRR = neighbor of CR on the opposite side of face i
-            !=========================================================
-
-                ! ----- CLL computation -----
-                if (cconn%faceL(CL) == i) then
-                    ! face i is CL's left face, so CLL is to CL's right
-                    fneigh%CLL(i) = cconn%CR(CL)
-                else if (cconn%faceR(CL) == i) then
-                    ! face i is CL's right face, so CLL is to CL's left
-                    fneigh%CLL(i) = cconn%CL(CL)
-                else if (cconn%faceB(CL) == i) then
-                    ! bottom face, CLL is above
-                    fneigh%CLL(i) = cconn%CT(CL)
-                else if (cconn%faceT(CL) == i) then
-                    ! top face, CLL is below
-                    fneigh%CLL(i) = cconn%CB(CL)
-                end if
-
-                ! ----- CRR computation -----
-                if (cconn%faceL(CR) == i) then
-                    ! face i is CR's left face, so CRR is to CR's right
-                    fneigh%CRR(i) = cconn%CR(CR)
-                else if (cconn%faceR(CR) == i) then
-                    ! face i is CR's right face, so CRR is to CR's left
-                    fneigh%CRR(i) = cconn%CL(CR)
-                else if (cconn%faceB(CR) == i) then
-                    fneigh%CRR(i) = cconn%CT(CR)
-                else if (cconn%faceT(CR) == i) then
-                    fneigh%CRR(i) = cconn%CB(CR)
-                end if
-
+            if (CR /= -1) then
+                call hop_across_2d(cconn, face, CR, i, c_opp, valid)
+                face%ihop(1,2,i) = valid
+                face%ihop(2,2,i) = c_opp
             end if
-
         end do
 
-        open(25, file='face_neighbors.dat', status='replace', action='write')
-        write(25, '(A)') '     Face   CL    CR    CLL   CRR   ftype'
+        open(newunit=iu, file='ihop.dat', status='replace', action='write')
+        write(iu, '(A)') '   Face  form(CL) hop(CL)  form(CR) hop(CR)'
         do i = 1, nff
-            write(25, '(6I7)') i, fneigh%CL(i), fneigh%CR(i), &
-                            fneigh%CLL(i), fneigh%CRR(i), face%ftype(i)
+            write(iu, '(5I9)') i, face%ihop(1,1,i), face%ihop(2,1,i), face%ihop(1,2,i), face%ihop(2,2,i)
         end do
-        close(25)
+        close(iu)
+    end subroutine build_ihop
 
-    end subroutine face_neighbors
+    ! 3D counterpart of build_ihop, using hop_across_3d.
+    subroutine build_ihop3d(ugrid, face, fconn, cconn)
+        implicit none
+        type(grid_t), intent(in) :: ugrid
+        type(face_t), intent(inout) :: face
+        type(face_conn_t), intent(in) :: fconn
+        type(cell_conn_t), intent(in) :: cconn
+        integer :: i, nff, CL, CR, c_opp, valid, iu
 
+        nff = ugrid%nff
+        allocate(face%ihop(2,2,nff))
+        face%ihop(:,:,:) = 0
+        face%ihop(2,:,:) = -999
+
+        do i = 1, nff
+            CL = fconn%CL(i)
+            CR = fconn%CR(i)
+
+            call hop_across_3d(cconn, face, CL, i, c_opp, valid)
+            face%ihop(1,1,i) = valid
+            face%ihop(2,1,i) = c_opp
+
+            if (CR /= -1) then
+                call hop_across_3d(cconn, face, CR, i, c_opp, valid)
+                face%ihop(1,2,i) = valid
+                face%ihop(2,2,i) = c_opp
+            end if
+        end do
+
+        open(newunit=iu, file='ihop_3d.dat', status='replace', action='write')
+        write(iu, '(A)') '   Face  form(CL) hop(CL)  form(CR) hop(CR)'
+        do i = 1, nff
+            write(iu, '(5I9)') i, face%ihop(1,1,i), face%ihop(2,1,i), face%ihop(1,2,i), face%ihop(2,2,i)
+        end do
+        close(iu)
+    end subroutine build_ihop3d
 
 end module grid_io

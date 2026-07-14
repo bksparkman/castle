@@ -202,8 +202,8 @@ contains
                 ! Ghost centroid = CL centroid reflected through the
                 ! face center (same convention as viscFlux).
                 UR_st(:) = BigU_ghost(:,f)
-                ds = 2.0d0 * sqrt( (face%fcx(f) - ugrid%xce(1,CL))**2 &
-                                 + (face%fcy(f) - ugrid%xce(2,CL))**2 )
+                ds = 2.0d0 * sqrt( (face%xcf(1,f) - ugrid%xce(1,CL))**2 &
+                                 + (face%xcf(2,f) - ugrid%xce(2,CL))**2 )
             end if
 
             ! Face-averaged velocity/temperature -> transport coefficients
@@ -314,8 +314,8 @@ contains
                 p     = (gamma - 1.0d0) * (BigU_ghost(4,f) &
                         - 0.5d0 * r * (WR(1)**2 + WR(2)**2))
                 WR(3) = p / (r * Rgas)
-                xr(1) = 2.0d0 * face%fcx(f) - xl(1)
-                xr(2) = 2.0d0 * face%fcy(f) - xl(2)
+                xr(1) = 2.0d0 * face%xcf(1,f) - xl(1)
+                xr(2) = 2.0d0 * face%xcf(2,f) - xl(2)
                 gbar(:,:) = gc(:,:,CL)
             end if
 
