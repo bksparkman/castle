@@ -449,10 +449,12 @@ contains
                 radialR_y(j) = R + (Rout_y - R) * real(j-1,kind=8) / real(Ny,kind=8)
             end do
         else
-            ! exponential/geometric-like stretching (similar to C++ mapping)
-            ! we use formula: R_xj = R + (Rout_x - R)*(1 - sf**(Ny+1 - j)) / (1 - sf**(Ny))
-            ! so that j=1 -> near R, j=Ny+1 -> ~Rout_x
-            rfrac_den = 1.0d0 - sf**real(Ny, kind=8)
+            ! geometric stretching: R_xj = R + (Rout_x - R)*(sf**(j-1) - 1)/(sf**Ny - 1)
+            ! j=1 -> R (inner wall), j=Ny+1 -> Rout_x; spacing grows by sf per
+            ! layer, so cells cluster at the wall for sf > 1. (The previous
+            ! form 1 - sf**(Ny+1-j) put j=1 on the OUTER ellipse, opposite to
+            ! the linear branch, so the j=1 wall BC landed on the far field.)
+            rfrac_den = sf**real(Ny, kind=8) - 1.0d0
             if (abs(rfrac_den) < eps) then
                 ! fallback to linear if denominator too small
                 do j = 1, Ny+1
@@ -461,8 +463,7 @@ contains
                 end do
             else
                 do j = 1, Ny+1
-                    ! distance outward index: (Ny+1 - j) gives larger exponent near inner wall
-                    rfrac_num = 1.0d0 - sf**real(Ny+1 - j, kind=8)
+                    rfrac_num = sf**real(j-1, kind=8) - 1.0d0
                     radialR_x(j) = R + (Rout_x - R) * rfrac_num / rfrac_den
                     radialR_y(j) = R + (Rout_y - R) * rfrac_num / rfrac_den
                 end do

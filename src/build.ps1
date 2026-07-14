@@ -12,6 +12,7 @@ $Target = "fvm_solver.exe"
 #   makegrid      -> (no deps)
 #   input_params  -> (no deps)
 #   initial_cond  -> makegrid
+#   gradient      -> makegrid
 #   muscl         -> makegrid
 #   Flux2D        -> makegrid, muscl, initial_cond
 #   timestep      -> makegrid, Flux2D (TwoD_SS)
@@ -21,6 +22,7 @@ $Sources = @(
     "makegrid.f90",
     "input_params.f90",
     "initial_cond.f90",
+    "gradient.f90",
     "muscl.f90",
     "Flux2D.f90",
     "timestep.f90",
