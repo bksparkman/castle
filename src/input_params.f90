@@ -27,6 +27,7 @@ module input_params
         integer :: ivisc    = 0
         integer :: nstop    = 50000
         integer :: nplot    = 500
+        real(8) :: eps0     = 0.3d0     ! eigenvalue-limiter fraction (of local a)
         real(8) :: CFL      = 0.8d0
         real(8) :: t_end    = -1.0d0    ! > 0: unsteady run, stop exactly at t_end (Sod)
         ! Implicit (tflag=2) controls
@@ -106,8 +107,8 @@ module input_params
 !            1 = thin-layer viscous  (M'(n) dW/dn at each face)
 !            2 = full Navier-Stokes  (full face gradient in the M
 !                contraction)
-!            Viscous terms are RHS-only so far: implicit (tflag=2)
-!            runs lag them (no viscous LHS Jacobians yet).
+!            Implicit (tflag=2) runs include the thin-layer viscous
+!            Jacobians on the LHS (chapter Eq. 53).
 
 ! visc_law : 0 = constant viscosity mu0, 1 = Sutherland (air)
 ! mu0      : dynamic viscosity for visc_law = 0 [kg/(m s)]
@@ -115,6 +116,11 @@ module input_params
 
 ! nstop    : Maximum number of iterations
 ! nplot    : Write output every nplot iterations
+! eps0     : Eigenvalue-limiter strength (chapter Eq. 32), as a
+!            fraction of the local sound speed. 0.3 is right for
+!            blunt-body/stagnation robustness; wall-bounded VISCOUS
+!            runs need it small (~0.01-0.05) or the limited
+!            convective eigenvalue diffuses the boundary layer.
 ! CFL      : CFL number (true CFL w.r.t. face spectral radii);
 !            for implicit runs this is the STARTING CFL of the ramp
 ! t_end    : If > 0, run time-accurately and stop at t = t_end
@@ -160,6 +166,7 @@ contains
         real(8) :: Lx, Ly, rampangle, Rcyl, Rox, Roy, theta_cyl, stretchFactor, dy1, rot_angle
         integer :: probflag, tflag, iuem, lim, iflux, ivisc, nstop, nplot
         integer :: imeth, kmax_imp
+        real(8) :: eps0
         real(8) :: CFL, t_end, CFL_max, CFL_growth, CFL_ser
         real(8) :: M, gamma, r0, P0
         integer :: visc_law
@@ -168,7 +175,7 @@ contains
 
         namelist /grid_nml/   gridflag, Nx, Ny, Lx, Ly, rampangle, Rcyl, Rox, Roy, &
                               theta_cyl, stretchFactor, dy1, rot_angle
-        namelist /solver_nml/ probflag, tflag, iuem, lim, iflux, ivisc, nstop, nplot, CFL, t_end, &
+        namelist /solver_nml/ probflag, tflag, iuem, lim, iflux, ivisc, nstop, nplot, eps0, CFL, t_end, &
                               imeth, kmax_imp, CFL_max, CFL_growth, CFL_ser
         namelist /flow_nml/   M, gamma, r0, P0, visc_law, mu0, Prandtl, &
                               rhoL, uL, PL, rhoR, uR, PR, xsplit
@@ -182,7 +189,7 @@ contains
 
         probflag = sp%probflag; tflag = sp%tflag; iuem = sp%iuem
         lim = sp%lim; iflux = sp%iflux; ivisc = sp%ivisc
-        nstop = sp%nstop; nplot = sp%nplot; CFL = sp%CFL; t_end = sp%t_end
+        nstop = sp%nstop; nplot = sp%nplot; eps0 = sp%eps0; CFL = sp%CFL; t_end = sp%t_end
         imeth = sp%imeth; kmax_imp = sp%kmax_imp
         CFL_max = sp%CFL_max; CFL_growth = sp%CFL_growth; CFL_ser = sp%CFL_ser
 
@@ -218,7 +225,7 @@ contains
 
         sp%probflag = probflag; sp%tflag = tflag; sp%iuem = iuem
         sp%lim = lim; sp%iflux = iflux; sp%ivisc = ivisc
-        sp%nstop = nstop; sp%nplot = nplot; sp%CFL = CFL; sp%t_end = t_end
+        sp%nstop = nstop; sp%nplot = nplot; sp%eps0 = eps0; sp%CFL = CFL; sp%t_end = t_end
         sp%imeth = imeth; sp%kmax_imp = kmax_imp
         sp%CFL_growth = CFL_growth; sp%CFL_ser = CFL_ser
         ! CFL_max <= 0 means "no ramp": hold the starting CFL

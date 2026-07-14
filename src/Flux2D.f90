@@ -63,6 +63,17 @@ module TwoD_SS
 
             elseif (face%ftype(i) == 3) then
                 Ug(:,i)  = Ucl(:)
+
+            elseif (face%ftype(i) == 4) then
+                ! No-slip adiabatic wall: reverse the FULL velocity so the
+                ! face average is exactly zero (no-slip). Density and
+                ! pressure are copied (dP/dn = 0), so the ghost T equals
+                ! the interior T and the wall heat flux vanishes
+                ! (adiabatic). |u| is preserved, so E is unchanged too.
+                Ug(1, i) =  r
+                Ug(2, i) = -Ucl(2)
+                Ug(3, i) = -Ucl(3)
+                Ug(4, i) =  E
             end if
         end do
     end subroutine
@@ -111,6 +122,14 @@ module TwoD_SS
                 do j = 1, neq
                     E_mat(j,j,i) = 1.0d0
                 end do
+            elseif (face%ftype(i) == 4) then
+                ! No-slip wall: ghost = (rho, -rho*u, -rho*v, E) exactly,
+                ! so dU_ghost/dU is the constant diagonal (1,-1,-1,1).
+                E_mat(:,:,i) = 0.0d0
+                E_mat(1,1,i) =  1.0d0
+                E_mat(2,2,i) = -1.0d0
+                E_mat(3,3,i) = -1.0d0
+                E_mat(4,4,i) =  1.0d0
             end if
         end do
 
@@ -162,13 +181,14 @@ module TwoD_SS
     !   fconn     - face connectivity (CL, CR)
     ! Output:
     !   F(4,nf)   - face flux vector (already multiplied by face%Sf(f))
-    subroutine MSW1(U, gamma, ugrid, face, fconn, F, M, Ug, Ap, Am)
+    subroutine MSW1(U, gamma, ugrid, face, fconn, F, M, Ug, Ap, Am, eps0_in)
         implicit none
         type(UGridType), intent(in) :: ugrid
         type(FaceType), intent(in)  :: face
         type(FaceConn), intent(in)  :: fconn
         real(8), intent(inout)      :: U(neq, ugrid%nc)
         real(8), intent(in)         :: gamma, M, Ug(neq, ugrid%nf)
+        real(8), intent(in), optional :: eps0_in
         real(8), intent(out)        :: F(neq, ugrid%nf), Ap(neq,neq,ugrid%nf), Am(neq,neq,ugrid%nf)
 
         real(8) ::  Ubl(neq, ugrid%nf), Ubr(neq,ugrid%nf), r(ugrid%nc), uvel(ugrid%nc), vvel(ugrid%nc), velmag(ugrid%nc)
@@ -192,9 +212,14 @@ module TwoD_SS
         ! convection) away from zero in stagnation regions, where an unlimited
         ! split flux has no dissipation on those modes and the solution can go
         ! aphysical (this capped the implicit cylinder run near CFL ~ 80).
-        ! NOTE for the viscous stage: this limiting must NOT be applied inside
-        ! boundary layers (it drives an artificial flux across them).
+        ! For wall-bounded viscous runs this limiting must be kept SMALL:
+        ! in a boundary layer u_n ~ 0, so the limited convective eigenvalue
+        ! adds a dissipative flux ~ eps0*a*dU straight across the layer,
+        ! which swamps the physical shear. eps0 is therefore an input
+        ! (SolverParams%eps0); 0.3 (the historical hardwired value) stays
+        ! the default for inviscid/blunt-body cases.
         eps0 = 0.3d0
+        if (present(eps0_in)) eps0 = eps0_in
 
         nc = ugrid%nc
         nf = ugrid%nf
@@ -319,11 +344,14 @@ module TwoD_SS
 
             F(:,i) = (matmul(Ap(:,:,i), U(:,CL)) + matmul(Am(:,:,i), Ucr(:))) * Face%Sf(i)
 
-            if (face%ftype(i) == 1) then
+            ! Walls, slip (1) or no-slip (4): the inviscid flux reduces to
+            ! the pressure flux either way (no penetration); the no-slip
+            ! physics enters through the viscous flux and its ghost state.
+            if (face%ftype(i) == 1 .or. face%ftype(i) == 4) then
                 F(1,i) = 0.0d0
                 F(2,i) = PL*nx*Face%Sf(i)
                 F(3,i) = PL*ny*Face%Sf(i)
-                F(4,i) = PL * (uvelL*nx + vvelL*ny) * Face%Sf(i)  ! = P*un, should be ~0 at slip wall
+                F(4,i) = PL * (uvelL*nx + vvelL*ny) * Face%Sf(i)  ! = P*un, should be ~0 at a wall
 
                 ! Keep the stored Jacobians consistent with the flux the
                 ! wall face actually uses: Ap <- d(F_wall)/dU of the same
@@ -346,7 +374,7 @@ module TwoD_SS
     end subroutine
 
 ! Add to TwoD_SS module
-    subroutine MSW1_MUSCL(U, gamma, ugrid, face, fconn, fneigh, F, M, Ug, Ap, Am, limiter_type, muscl_order)
+    subroutine MSW1_MUSCL(U, gamma, ugrid, face, fconn, fneigh, F, M, Ug, Ap, Am, limiter_type, muscl_order, eps0_in)
         implicit none
         type(UGridType), intent(in) :: ugrid
         type(FaceType), intent(in)  :: face
@@ -354,6 +382,7 @@ module TwoD_SS
         type(FaceNeighbors), intent(in) :: fneigh
         real(8), intent(inout)      :: U(neq, ugrid%nc)
         real(8), intent(in)         :: gamma, M, Ug(neq, ugrid%nf)
+        real(8), intent(in), optional :: eps0_in
         real(8), intent(out)        :: F(neq, ugrid%nf), Ap(neq,neq,ugrid%nf), Am(neq,neq,ugrid%nf)
         integer, intent(in)         :: limiter_type, muscl_order
 
@@ -363,7 +392,8 @@ module TwoD_SS
         integer :: i, nf
 
         nf = ugrid%nf
-        eps = .30d0     ! relative limiter eps0; helpers scale it by the local sound speed
+        eps = 0.30d0    ! relative limiter eps0; helpers scale it by the local sound speed
+        if (present(eps0_in)) eps = eps0_in
         
         allocate(UL(neq, nf), UR(neq, nf))
         
@@ -419,7 +449,8 @@ module TwoD_SS
             F(:,i) = (matmul(Ap(:,:,i), UL(:,i)) + matmul(Am(:,:,i), UR(:,i))) * face%Sf(i)
             
             ! Wall Boundary Overwrite (Momentum flux is just Pressure * Normal)
-            if (face%ftype(i) == 1) then
+            ! -- slip (1) and no-slip (4) walls share the inviscid pressure flux
+            if (face%ftype(i) == 1 .or. face%ftype(i) == 4) then
                 F(1,i) = 0.0d0
                 F(2,i) = W_L(4) * nx * face%Sf(i)
                 F(3,i) = W_L(4) * ny * face%Sf(i)

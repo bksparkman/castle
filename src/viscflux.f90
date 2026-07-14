@@ -119,6 +119,126 @@ contains
     end subroutine visc_M_matrices
 
     !------------------------------------------------------------------
+    ! N = dW/dU: Jacobian of the primitive vector W = (rho, u, v, T)
+    ! with respect to the conserved vector U = (rho, rho u, rho v, E).
+    ! Needed for the viscous flux linearization dFv ~ M d/dn(N dU)
+    ! (chapter Eq. 53 / Wright-Candler-Bose L,N matrices).
+    !------------------------------------------------------------------
+    subroutine visc_N_matrix(Uc, gamma, N)
+        real(8), intent(in)  :: Uc(neq), gamma
+        real(8), intent(out) :: N(neq,neq)
+        real(8) :: r, u, v, gm1
+
+        r   = Uc(1)
+        u   = Uc(2) / r
+        v   = Uc(3) / r
+        gm1 = gamma - 1.0d0
+
+        N(:,:) = 0.0d0
+        N(1,1) = 1.0d0
+
+        N(2,1) = -u / r
+        N(2,2) = 1.0d0 / r
+        N(3,1) = -v / r
+        N(3,3) = 1.0d0 / r
+
+        ! T = P/(rho Rgas), P = (gamma-1)(E - 0.5 rho |u|^2):
+        !   dT/dU = dP/dU/(rho Rgas) - (T/rho) e1,
+        !   dP/dU = (gamma-1)(|u|^2/2, -u, -v, 1),  T/rho = P/(rho^2 Rgas)
+        ! which combine to dT/dU1 = (gamma-1)(|u|^2 - E/rho)/(rho Rgas).
+        N(4,1) = gm1 * ( (u*u + v*v) - Uc(4)/r ) / (r * Rgas)
+        N(4,2) = -gm1 * u / (r * Rgas)
+        N(4,3) = -gm1 * v / (r * Rgas)
+        N(4,4) =  gm1     / (r * Rgas)
+    end subroutine visc_N_matrix
+
+    !------------------------------------------------------------------
+    ! Viscous contribution to the implicit split-flux Jacobians
+    ! (chapter Eq. 53; Wright-Candler-Bose "A~ = A+- -+ L").
+    !
+    ! The compact (thin-layer) part of the face viscous flux is
+    !     Fv_f ~ Mn * (W_R - W_L)/ds,   Mn = Mxx nx^2 + (Mxy+Myx) nx ny
+    !                                        + Myy ny^2 ,
+    ! with ds the CL->CR centroid distance, so with F_total = F - Fv:
+    !     d(F_total)/dU_L = Ap + Mn N_L / ds
+    !     d(F_total)/dU_R = Am - Mn N_R / ds
+    ! Transport coefficients are frozen at their face values
+    ! (Tysinger-Caughey linearization). Per unit face area: the
+    ! implicit assembly multiplies by Sf, exactly as for Ap/Am.
+    ! Boundary faces get the same treatment with the ghost as the
+    ! right state; the chain rule through dU_ghost = E dU_CL is
+    ! applied by build_implicit_diag's existing Am*E fold-in.
+    !------------------------------------------------------------------
+    subroutine add_visc_jacobians(ugrid, face, fconn, U, Ug, gamma, &
+                                  visc_law, mu0, Pr, Ap, Am)
+        type(UGridType), intent(in)    :: ugrid
+        type(FaceType),  intent(in)    :: face
+        type(FaceConn),  intent(in)    :: fconn
+        real(8), intent(in)            :: U(neq, ugrid%nc), Ug(neq, ugrid%nf)
+        real(8), intent(in)            :: gamma, mu0, Pr
+        integer, intent(in)            :: visc_law
+        real(8), intent(inout)         :: Ap(neq,neq,ugrid%nf), Am(neq,neq,ugrid%nf)
+
+        real(8) :: cp, ds, nx, ny
+        real(8) :: UR_st(neq), rl, rr, ul, vl, ur, vr, Pl, Prs, Tl, Tr
+        real(8) :: uf, vf, Tf, mu, lam, kcond
+        real(8) :: Mxx(neq,neq), Mxy(neq,neq), Myx(neq,neq), Myy(neq,neq)
+        real(8) :: Mn(neq,neq), NL(neq,neq), NR(neq,neq)
+        integer :: f, CL, CR
+
+        cp = gamma * Rgas / (gamma - 1.0d0)
+
+        do f = 1, ugrid%nf
+            CL = fconn%CL(f)
+            CR = fconn%CR(f)
+            nx = face%nx(f)
+            ny = face%ny(f)
+
+            if (face%ftype(f) == 0) then
+                UR_st(:) = U(:,CR)
+                ds = sqrt( (ugrid%xce(1,CR) - ugrid%xce(1,CL))**2 &
+                         + (ugrid%xce(2,CR) - ugrid%xce(2,CL))**2 )
+            else
+                ! Ghost centroid = CL centroid reflected through the
+                ! face center (same convention as viscFlux).
+                UR_st(:) = Ug(:,f)
+                ds = 2.0d0 * sqrt( (face%fcx(f) - ugrid%xce(1,CL))**2 &
+                                 + (face%fcy(f) - ugrid%xce(2,CL))**2 )
+            end if
+
+            ! Face-averaged velocity/temperature -> transport coefficients
+            rl = U(1,CL)
+            ul = U(2,CL)/rl
+            vl = U(3,CL)/rl
+            Pl = (gamma-1.0d0)*(U(4,CL) - 0.5d0*rl*(ul*ul + vl*vl))
+            Tl = Pl / (rl * Rgas)
+
+            rr  = UR_st(1)
+            ur  = UR_st(2)/rr
+            vr  = UR_st(3)/rr
+            Prs = (gamma-1.0d0)*(UR_st(4) - 0.5d0*rr*(ur*ur + vr*vr))
+            Tr  = Prs / (rr * Rgas)
+
+            uf = 0.5d0*(ul + ur)
+            vf = 0.5d0*(vl + vr)
+            Tf = 0.5d0*(Tl + Tr)
+
+            mu    = viscosity(Tf, visc_law, mu0)
+            lam   = -2.0d0/3.0d0 * mu
+            kcond = mu * cp / Pr
+
+            call visc_M_matrices(uf, vf, mu, lam, kcond, Mxx, Mxy, Myx, Myy)
+            Mn = Mxx*nx*nx + (Mxy + Myx)*nx*ny + Myy*ny*ny
+
+            call visc_N_matrix(U(:,CL), gamma, NL)
+            call visc_N_matrix(UR_st,   gamma, NR)
+
+            Ap(:,:,f) = Ap(:,:,f) + matmul(Mn, NL) / ds
+            Am(:,:,f) = Am(:,:,f) - matmul(Mn, NR) / ds
+        end do
+    end subroutine add_visc_jacobians
+
+    !------------------------------------------------------------------
     ! Viscous flux for every face.
     !   U      : conserved cell states
     !   Ug     : ghost states at boundary faces (from makeghosts)

@@ -278,7 +278,7 @@ contains
     ! bottom (no-slip) wall with geometric wall-normal spacing.
     !   dy1 = height of the first cell off the wall.
     !   The growth ratio r is solved so the Ny cells sum to Ly.
-    ! Boundaries:  bottom = no-slip wall (ftype 1, viscFlux keys on this)
+    ! Boundaries:  bottom = no-slip adiabatic wall (ftype 4)
     !              left   = supersonic inflow  (ftype 2)
     !              right  = supersonic outflow (ftype 3)
     !              top    = supersonic far-field / outflow (ftype 3)
@@ -372,11 +372,11 @@ contains
             end do
         end do
 
-        ! --- j-faces: bottom = no-slip wall (1), top = far-field outflow (3) ---
+        ! --- j-faces: bottom = no-slip wall (4), top = far-field outflow (3) ---
         do j = 1, Ny+1
             do i = 1, Nx
                 if (j == 1) then
-                    zn_j(i,j) = 3; ftype_j(i,j) = 1
+                    zn_j(i,j) = 3; ftype_j(i,j) = 4
                 elseif (j == Ny+1) then
                     zn_j(i,j) = 4; ftype_j(i,j) = 3
                 else

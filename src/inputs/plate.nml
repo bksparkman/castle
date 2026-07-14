@@ -1,0 +1,44 @@
+! M5 laminar flat plate (Stage 7 validation), implicit DPLR with the
+! new thin-layer viscous LHS Jacobians.
+!
+! Freestream: T = 300 K, rho = 0.005 kg/m^3 -> P = rho*R*T = 430.5 Pa,
+! a = 347.2 m/s, u = M*a = 1736 m/s, Sutherland mu = 1.846e-5 kg/(m s)
+! -> unit Reynolds number 4.70e5 /m, Re_L = 2.35e5 at Lx = 0.5 m
+! (laminar everywhere).
+!
+! Grid: plate from x = 0 to 0.5 m along the whole bottom boundary
+! (no-slip adiabatic, ftype 4); wall-normal geometric clustering with
+! first cell dy1 = 2e-5 m (~30 cells inside the x = 0.5 boundary
+! layer). Leading-edge shock angle ~12 deg stays inside Ly = 0.15 and
+! exits the right (outflow) boundary.
+!
+! IC: uniform freestream EVERYWHERE (probflag 3) -- no seeded profile;
+! the implicit solver grows the boundary layer from scratch.
+!
+! eps0 = 0.02: the eigenvalue limiter must be near-off in the boundary
+! layer (u_n ~ 0 there, so limited eigenvalues add ~eps0*a*dU of
+! artificial diffusion straight across the layer).
+&grid_nml
+  gridflag = 4
+  Nx = 100, Ny = 80
+  Lx = 0.5, Ly = 0.15
+  dy1 = 2.0e-5
+/
+&solver_nml
+  probflag = 3
+  tflag = 2, imeth = 2, kmax_imp = 4
+  iuem = 0
+  ivisc = 2
+  eps0 = 0.02
+  nstop = 3000, nplot = 1000
+  CFL = 1.0, CFL_max = 1000.0, CFL_growth = 1.2
+  t_end = -1.0
+/
+&flow_nml
+  M = 5.0
+  gamma = 1.4
+  r0 = 0.005
+  P0 = 430.5
+  visc_law = 1
+  Prandtl = 0.71
+/

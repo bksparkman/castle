@@ -52,13 +52,9 @@ program FVM_Project
 
     call read_input(gp, sp, fp)
 
-    ! Viscous terms are RHS-only for now: implicit runs lag them (no
-    ! viscous LHS Jacobians yet — later stage). Warn, don't refuse.
-    if (sp%ivisc /= 0 .and. sp%tflag == 2) then
-        print *, 'WARNING: ivisc > 0 with tflag=2 — viscous fluxes are on the'
-        print *, '         RHS only (no viscous implicit Jacobians yet), so the'
-        print *, '         stable CFL may be limited in viscosity-dominated cells.'
-    end if
+    ! Viscous implicit runs (ivisc > 0, tflag = 2) include the thin-layer
+    ! viscous Jacobians on the LHS (chapter Eq. 53), added to Ap/Am by
+    ! add_visc_jacobians below.
 
     time     = 0.0d0
     CFL      = sp%CFL
@@ -245,13 +241,21 @@ program FVM_Project
 
         if (sp%iuem .eq. 0) then
             ! Standard MSW1
-            call MSW1(U, fp%gamma, ugrid, face, fconn, F, fp%M, Ug, Ap, Am)
+            call MSW1(U, fp%gamma, ugrid, face, fconn, F, fp%M, Ug, Ap, Am, sp%eps0)
         elseif (sp%iuem .eq. 1) then
             ! MSW1 with MUSCL reconstruction
             call MSW1_MUSCL(U, fp%gamma, ugrid, face, fconn, fneigh, F, fp%M, Ug, Ap, Am, &
-                          sp%lim, sp%iflux)
+                          sp%lim, sp%iflux, sp%eps0)
         end if
         call add_viscous(U)
+
+        ! Viscous LHS Jacobians (chapter Eq. 53): fold the compact
+        ! (thin-layer) viscous linearization into the split Jacobians
+        ! before the implicit solve consumes them.
+        if (sp%tflag == 2 .and. sp%ivisc /= 0) then
+            call add_visc_jacobians(ugrid, face, fconn, U, Ug, fp%gamma, &
+                                    fp%visc_law, fp%mu0, fp%Prandtl, Ap, Am)
+        end if
 
         !Returns Flux * Face Area. Need to multiply by dt/Vol
         call update_solution(U, F, ugrid, face, fconn, res)
@@ -294,9 +298,9 @@ program FVM_Project
             ! Stage 2: L(U1)
             call makeghosts(ugrid, face, fconn, U1, fp%gamma, Ug, fp%M, fp%r0, fp%P0, fp%T0)
             if (sp%iuem .eq. 0) then
-                call MSW1(U1, fp%gamma, ugrid, face, fconn, F, fp%M, Ug, Ap, Am)
+                call MSW1(U1, fp%gamma, ugrid, face, fconn, F, fp%M, Ug, Ap, Am, sp%eps0)
             elseif (sp%iuem .eq. 1) then
-                call MSW1_MUSCL(U1, fp%gamma, ugrid, face, fconn, fneigh, F, fp%M, Ug, Ap, Am, sp%lim, sp%iflux)
+                call MSW1_MUSCL(U1, fp%gamma, ugrid, face, fconn, fneigh, F, fp%M, Ug, Ap, Am, sp%lim, sp%iflux, sp%eps0)
             end if
             call add_viscous(U1)
             call update_solution(U1, F, ugrid, face, fconn, res)
@@ -307,9 +311,9 @@ program FVM_Project
             ! Stage 3: L(U2) -> U^n+1
             call makeghosts(ugrid, face, fconn, U2, fp%gamma, Ug, fp%M, fp%r0, fp%P0, fp%T0)
             if (sp%iuem .eq. 0) then
-                call MSW1(U2, fp%gamma, ugrid, face, fconn, F, fp%M, Ug, Ap, Am)
+                call MSW1(U2, fp%gamma, ugrid, face, fconn, F, fp%M, Ug, Ap, Am, sp%eps0)
             elseif (sp%iuem .eq. 1) then
-                call MSW1_MUSCL(U2, fp%gamma, ugrid, face, fconn, fneigh, F, fp%M, Ug, Ap, Am, sp%lim, sp%iflux)
+                call MSW1_MUSCL(U2, fp%gamma, ugrid, face, fconn, fneigh, F, fp%M, Ug, Ap, Am, sp%lim, sp%iflux, sp%eps0)
             end if
             call add_viscous(U2)
             call update_solution(U2, F, ugrid, face, fconn, res)
