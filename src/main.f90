@@ -153,7 +153,7 @@ program FVM_Project
     duex(:,:) = 0.0d0
     flux(:,:) = 0.0d0
     flux_v(:,:) = 0.0d0
-    E_mat(:,:,:) = 0.0d0            ! implicit_BC only fills boundary faces
+    E_mat(:,:,:) = 0.0d0            ! setup_implicit_bc only fills boundary faces
 
     ! Now, initialize before starting loop
     if (sp%probflag .eq. 0) then
@@ -205,7 +205,7 @@ program FVM_Project
     print *, " Iter           Time              dt             CFL          Residual"
     print *, "-------     ------------     ------------     --------     ------------"
 
-    call implicit_BC(ugrid, face, fconn, cconn, E_mat)
+    call setup_implicit_bc(ugrid, face, fconn, cconn, E_mat)
 
     do iter = 1, sp%nstop
         BigU_old(:,:) = BigU(:,:)
@@ -238,7 +238,7 @@ program FVM_Project
             laststep = .true.
         end if
 
-        call makeghosts(ugrid, face, fconn, BigU, fp%gamma, BigU_ghost, fp%M, fp%r0, fp%P0, fp%T0)
+        call set_bc_ghost(ugrid, face, fconn, BigU, fp%gamma, BigU_ghost, fp%M, fp%r0, fp%P0, fp%T0)
 
         if (sp%iuem .eq. 0) then
             ! Standard MSW1
@@ -297,7 +297,7 @@ program FVM_Project
             end do
 
             ! Stage 2: L(BigU1)
-            call makeghosts(ugrid, face, fconn, BigU1, fp%gamma, BigU_ghost, fp%M, fp%r0, fp%P0, fp%T0)
+            call set_bc_ghost(ugrid, face, fconn, BigU1, fp%gamma, BigU_ghost, fp%M, fp%r0, fp%P0, fp%T0)
             if (sp%iuem .eq. 0) then
                 call MSW1(BigU1, fp%gamma, ugrid, face, fconn, flux, fp%M, BigU_ghost, Ap, Am, sp%eps0)
             elseif (sp%iuem .eq. 1) then
@@ -310,7 +310,7 @@ program FVM_Project
             end do
 
             ! Stage 3: L(BigU2) -> BigU^n+1
-            call makeghosts(ugrid, face, fconn, BigU2, fp%gamma, BigU_ghost, fp%M, fp%r0, fp%P0, fp%T0)
+            call set_bc_ghost(ugrid, face, fconn, BigU2, fp%gamma, BigU_ghost, fp%M, fp%r0, fp%P0, fp%T0)
             if (sp%iuem .eq. 0) then
                 call MSW1(BigU2, fp%gamma, ugrid, face, fconn, flux, fp%M, BigU_ghost, Ap, Am, sp%eps0)
             elseif (sp%iuem .eq. 1) then

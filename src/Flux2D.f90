@@ -7,7 +7,7 @@ module flux_inviscid
 
     contains
 
-    subroutine makeghosts(ugrid, face, fconn, BigU, gamma, BigU_ghost, M, r0, P0, T0)
+    subroutine set_bc_ghost(ugrid, face, fconn, BigU, gamma, BigU_ghost, M, r0, P0, T0)
         type(grid_t), intent(in) :: ugrid
         type(face_t), intent(in)  :: face
         type(face_conn_t), intent(in)  :: fconn
@@ -79,7 +79,7 @@ module flux_inviscid
         end do
     end subroutine
 
-    subroutine implicit_BC(ugrid, face, fconn, cconn, E_mat)
+    subroutine setup_implicit_bc(ugrid, face, fconn, cconn, E_mat)
         type(grid_t), intent(in) :: ugrid
         type(face_t), intent(in)  :: face
         type(face_conn_t), intent(in)  :: fconn

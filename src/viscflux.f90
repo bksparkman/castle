@@ -42,7 +42,7 @@
 !     1 and 3" patch compensated for the old inconsistent normals and
 !     is obsolete at the root.
 !   - Boundary states come exclusively from the ghost array BigU_ghost built
-!     by makeghosts (BC physics lives there, not here). The ghost
+!     by set_bc_ghost (BC physics lives there, not here). The ghost
 !     centroid is the CL centroid reflected through the face center.
 !   - flux_v(:,f) is the viscous flux in the +n direction times the face
 !     area. The caller subtracts it from the inviscid flux:
@@ -241,7 +241,7 @@ contains
     !------------------------------------------------------------------
     ! Viscous flux for every face.
     !   BigU      : conserved cell states
-    !   BigU_ghost     : ghost states at boundary faces (from makeghosts)
+    !   BigU_ghost     : ghost states at boundary faces (from set_bc_ghost)
     !   lsq    : Stage 5 WLSQ gradient geometry (lsq_grad_setup)
     !   imode  : 1 = thin-layer, 2 = full Navier-Stokes
     !   flux_v     : viscous flux * face area, in the +n (CL->CR) direction
