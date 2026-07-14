@@ -12,12 +12,12 @@
 /
 &solver_nml
   probflag = 4
-  tflag = 3
+  tflag = 2
   iuem = 1, iflux = 2, lim = 0
   ivisc = 2
   nstop = 100000, nplot = 2000
-  CFL = 0.8
-  t_end = 0.25
+  CFL = 1.0, CFL_max = 3.0, CFL_growth = 1.1
+  t_end = -1
 /
 &flow_nml
   M = 0.1

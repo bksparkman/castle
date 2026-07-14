@@ -24,11 +24,11 @@ module input_params
         integer :: iuem     = 0
         integer :: lim      = 2
         integer :: iflux    = 1
-        integer :: ivisc    = 0
+        integer :: ivisc    = 1
         integer :: nstop    = 50000
-        integer :: nplot    = 500
+        integer :: nplot    = 2000
         real(8) :: eps0     = 0.3d0     ! eigenvalue-limiter fraction (of local a)
-        real(8) :: CFL      = 0.8d0
+        real(8) :: CFL      = 0.7d0
         real(8) :: t_end    = -1.0d0    ! > 0: unsteady run, stop exactly at t_end (Sod)
         ! Implicit (tflag=2) controls
         integer :: imeth    = 2         ! 1 = DP-LUR point relaxation, 2 = DPLR line relaxation
@@ -99,7 +99,9 @@ module input_params
 ! iuem     : 0 for Standard MSW1
 !            1 for MSW1 with MUSCL
 
-! lim      : 0=none, 1=minmod, 2=vanLeer, 3=superbee
+! lim      : Slope limiter for the MUSCL path (iuem=1, iflux=2)
+!            0=none (unlimited), 1=minmod, 2=vanLeer, 3=superbee,
+!            4=vanAlbada
 
 ! iflux    : 1=first-order, 2=second-order (MUSCL path only)
 

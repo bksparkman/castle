@@ -2,9 +2,25 @@ module postpar
     use makegrid
     use TwoD_SS
     implicit none
-    
+
     integer, save :: tec_unit = 20
     logical, save :: tec_file_open = .false.
+
+    !---------------------------------------------------------------
+    ! Binary Tecplot (.plt, TDV112) transient writer state.
+    ! The legacy binary format requires ALL zone headers before the
+    ! data section, so zones are buffered in memory as they arrive
+    ! and the file is assembled in tecbin_close().
+    ! Variables: X, Y, Density, U, V, P (same as the ASCII writers).
+    !---------------------------------------------------------------
+    integer, parameter :: tecbin_nvar = 6
+    character(len=256), save :: tecbin_fname = ''
+    logical, save :: tecbin_active = .false.
+    integer, save :: tecbin_nzones = 0
+    integer, save :: tecbin_ni = 0, tecbin_nj = 0
+    real(8), allocatable, save :: tecbin_buf(:,:,:)    ! (npts, nvar, capacity)
+    real(8), allocatable, save :: tecbin_times(:)
+    integer, allocatable, save :: tecbin_iters(:)
 
 contains
 
@@ -331,5 +347,209 @@ contains
         print *, '  profile written to ', trim(fname)
 
     end subroutine compare_sod
+
+    !===============================================================
+    ! Binary Tecplot writers — legacy .plt format, version TDV112
+    ! (Tecplot 360 Data Format Guide). Ordered zones, block packing,
+    ! all variables double precision at the nodes (= cell centers of
+    ! the FV grid, matching the ASCII writers).
+    !===============================================================
+
+    ! Write one int32-encoded, null-terminated string (the .plt
+    ! header stores each character as an int32).
+    subroutine tecbin_wstr(iu, s)
+        implicit none
+        integer, intent(in) :: iu
+        character(len=*), intent(in) :: s
+        integer :: i
+        do i = 1, len_trim(s)
+            write(iu) int(iachar(s(i:i)), 4)
+        end do
+        write(iu) 0_4
+    end subroutine tecbin_wstr
+
+    ! Start buffering a transient binary .plt file.
+    subroutine tecbin_init(filename)
+        implicit none
+        character(len=*), intent(in) :: filename
+        tecbin_fname  = filename
+        tecbin_active = .true.
+        tecbin_nzones = 0
+        tecbin_ni = 0
+        tecbin_nj = 0
+        if (allocated(tecbin_buf))   deallocate(tecbin_buf)
+        if (allocated(tecbin_times)) deallocate(tecbin_times)
+        if (allocated(tecbin_iters)) deallocate(tecbin_iters)
+    end subroutine tecbin_init
+
+    ! Buffer one snapshot (zone). Same argument convention as
+    ! tecplot_write_zone: xc, yc are cell-center coordinates and
+    ! V(1:4,:) = (rho, u, v, P), k running j-fastest over (Nx, Ny).
+    subroutine tecbin_add_zone(ugrid, xc, yc, V, Nx, Ny, time, iteration)
+        implicit none
+        type(UGridType), intent(in) :: ugrid
+        integer, intent(in) :: Nx, Ny, iteration
+        real(8), intent(in) :: xc(:), yc(:), V(neq, ugrid%nc), time
+
+        real(8), allocatable :: tmp(:,:,:)
+        real(8), allocatable :: ttmp(:)
+        integer, allocatable :: itmp(:)
+        integer :: cap, npts
+
+        if (.not. tecbin_active) return
+
+        npts = Nx * Ny
+        if (tecbin_nzones == 0) then
+            tecbin_ni = Nx
+            tecbin_nj = Ny
+            allocate(tecbin_buf(npts, tecbin_nvar, 8))
+            allocate(tecbin_times(8), tecbin_iters(8))
+        else if (Nx /= tecbin_ni .or. Ny /= tecbin_nj) then
+            print *, 'tecbin_add_zone: zone dimensions changed mid-file, skipping'
+            return
+        end if
+
+        ! Grow by doubling when full
+        cap = size(tecbin_buf, 3)
+        if (tecbin_nzones == cap) then
+            allocate(tmp(npts, tecbin_nvar, 2*cap))
+            tmp(:,:,1:cap) = tecbin_buf
+            call move_alloc(tmp, tecbin_buf)
+            allocate(ttmp(2*cap));  ttmp(1:cap) = tecbin_times
+            call move_alloc(ttmp, tecbin_times)
+            allocate(itmp(2*cap));  itmp(1:cap) = tecbin_iters
+            call move_alloc(itmp, tecbin_iters)
+        end if
+
+        tecbin_nzones = tecbin_nzones + 1
+        tecbin_buf(:, 1, tecbin_nzones) = xc(1:npts)
+        tecbin_buf(:, 2, tecbin_nzones) = yc(1:npts)
+        tecbin_buf(:, 3, tecbin_nzones) = V(1, 1:npts)
+        tecbin_buf(:, 4, tecbin_nzones) = V(2, 1:npts)
+        tecbin_buf(:, 5, tecbin_nzones) = V(3, 1:npts)
+        tecbin_buf(:, 6, tecbin_nzones) = V(4, 1:npts)
+        tecbin_times(tecbin_nzones) = time
+        tecbin_iters(tecbin_nzones) = iteration
+    end subroutine tecbin_add_zone
+
+    ! Assemble and write the buffered zones as a TDV112 file.
+    subroutine tecbin_close()
+        implicit none
+        integer :: iu, z, v, ios
+        character(len=32) :: zname
+
+        if (.not. tecbin_active) return
+        tecbin_active = .false.
+        if (tecbin_nzones == 0) return
+
+        open(newunit=iu, file=trim(tecbin_fname), status='replace', &
+             access='stream', form='unformatted', action='write', iostat=ios)
+        if (ios /= 0) then
+            print *, 'tecbin_close: cannot open ', trim(tecbin_fname)
+            return
+        end if
+
+        ! ---- Header section ----
+        write(iu) '#!TDV112'
+        write(iu) 1_4                     ! byte-order magic
+        write(iu) 0_4                     ! file type 0 = FULL
+        call tecbin_wstr(iu, 'CASTLE solution')
+        write(iu) int(tecbin_nvar, 4)
+        call tecbin_wstr(iu, 'X')
+        call tecbin_wstr(iu, 'Y')
+        call tecbin_wstr(iu, 'Density')
+        call tecbin_wstr(iu, 'U')
+        call tecbin_wstr(iu, 'V')
+        call tecbin_wstr(iu, 'P')
+
+        do z = 1, tecbin_nzones
+            write(iu) 299.0_4             ! zone marker
+            write(zname, '(A,I0)') 'Iter', tecbin_iters(z)
+            call tecbin_wstr(iu, trim(zname))
+            write(iu) -1_4                ! parent zone: none
+            ! StrandID: one common strand when there are multiple zones
+            ! (Tecplot animates them over SolutionTime); a single zone
+            ! is written static.
+            if (tecbin_nzones > 1) then
+                write(iu) 1_4
+            else
+                write(iu) -1_4
+            end if
+            write(iu) tecbin_times(z)     ! solution time (float64)
+            write(iu) -1_4                ! not used (zone color)
+            write(iu) 0_4                 ! zone type 0 = ORDERED
+            write(iu) 0_4                 ! var location: all nodal
+            write(iu) 0_4                 ! raw local face neighbors: none
+            write(iu) 0_4                 ! misc user-defined neighbors: 0
+            write(iu) int(tecbin_ni, 4)   ! IMax
+            write(iu) int(tecbin_nj, 4)   ! JMax
+            write(iu) 1_4                 ! KMax
+            write(iu) 0_4                 ! no auxiliary data
+        end do
+
+        write(iu) 357.0_4                 ! end of header
+
+        ! ---- Data section (block packed) ----
+        do z = 1, tecbin_nzones
+            write(iu) 299.0_4             ! zone marker
+            do v = 1, tecbin_nvar
+                write(iu) 2_4             ! data format 2 = double
+            end do
+            write(iu) 0_4                 ! no passive variables
+            write(iu) 0_4                 ! no variable sharing
+            write(iu) -1_4                ! no connectivity sharing
+            do v = 1, tecbin_nvar
+                write(iu) minval(tecbin_buf(:, v, z))
+                write(iu) maxval(tecbin_buf(:, v, z))
+            end do
+            do v = 1, tecbin_nvar
+                write(iu) tecbin_buf(:, v, z)
+            end do
+        end do
+
+        close(iu)
+
+        deallocate(tecbin_buf, tecbin_times, tecbin_iters)
+        tecbin_nzones = 0
+    end subroutine tecbin_close
+
+    ! Single-zone convenience wrapper: write one snapshot straight to
+    ! its own binary .plt file (used for the final solution).
+    subroutine write_tecplot_bin(ugrid, xc, yc, V, Nx, Ny, time, filename)
+        implicit none
+        type(UGridType), intent(in) :: ugrid
+        integer, intent(in) :: Nx, Ny
+        real(8), intent(in) :: xc(:), yc(:), V(neq, ugrid%nc), time
+        character(len=*), intent(in) :: filename
+
+        ! Preserve any in-progress animation buffer around the call
+        character(len=256) :: save_fname
+        logical :: save_active
+        integer :: save_nz, save_ni, save_nj
+        real(8), allocatable :: save_buf(:,:,:), save_times(:)
+        integer, allocatable :: save_iters(:)
+
+        save_fname  = tecbin_fname
+        save_active = tecbin_active
+        save_nz     = tecbin_nzones
+        save_ni     = tecbin_ni
+        save_nj     = tecbin_nj
+        if (allocated(tecbin_buf))   call move_alloc(tecbin_buf, save_buf)
+        if (allocated(tecbin_times)) call move_alloc(tecbin_times, save_times)
+        if (allocated(tecbin_iters)) call move_alloc(tecbin_iters, save_iters)
+
+        call tecbin_init(filename)
+        call tecbin_add_zone(ugrid, xc, yc, V, Nx, Ny, time, 0)
+        call tecbin_close()
+
+        tecbin_fname  = save_fname
+        tecbin_active = save_active
+        tecbin_nzones = save_nz
+        tecbin_ni     = save_ni
+        tecbin_nj     = save_nj
+        if (allocated(save_buf))   call move_alloc(save_buf, tecbin_buf)
+        if (allocated(save_times)) call move_alloc(save_times, tecbin_times)
+        if (allocated(save_iters)) call move_alloc(save_iters, tecbin_iters)
+    end subroutine write_tecplot_bin
 
 end module postpar

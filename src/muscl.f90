@@ -1,14 +1,16 @@
 module MUSCL_reconstruction
     use makegrid
+    use gradient_lsq
     implicit none
-    
+
 contains
 
     !===============================================================
-    ! MUSCL reconstruction for all faces.
+    ! MUSCL reconstruction for all faces, built on the Stage 5
+    ! weighted-least-squares gradient operator (gradient_lsq).
     !
     ! Reconstruction is performed in PRIMITIVE variable space
-    ! W = [rho, u, v, P] with the kappa=0 (0.5-factor) scheme.
+    ! W = [rho, u, v, P].
     !
     ! Why primitive variables?
     ! Component-wise limiting of conserved variables [rho,rhou,rhov,E]
@@ -17,30 +19,69 @@ contains
     ! P = (gamma-1)*(E - 0.5*rho*V^2) < 0 near shocks.
     ! Limiting P directly as a primitive prevents this completely.
     !
-    ! The Ug argument is retained for interface compatibility; it is used
-    ! only for the degenerate CRR > nc case (never reached on normal grids).
+    ! Slopes come from the cell-centered WLSQ gradient instead of the
+    ! old CLL/CRR second-neighbor stencil. For face f between CL and CR
+    ! with centroid offset d = xce(CR) - xce(CL):
+    !
+    !     delta_face = W_CR - W_CL                    (face jump)
+    !     deltaL     = 2*(grad W_CL . d) - delta_face (virtual upwind
+    !                                                  difference at CL)
+    !     deltaR     = 2*(grad W_CR . d) - delta_face (virtual downwind
+    !                                                  difference at CR)
+    !
+    ! i.e. deltaL is the difference W_CL - W_upwind where W_upwind is
+    ! the gradient's linear extrapolation one stencil step behind CL
+    ! (Darwish & Moukalled, "TVD schemes for unstructured grids").
+    ! On a uniform 1D line the central gradient gives exactly
+    ! deltaL = W_CL - W_CLL and deltaR = W_CRR - W_CR, so this
+    ! reproduces the old stencil there; on curved/stretched grids the
+    ! gradient sees all face neighbors, and cells next to boundaries
+    ! keep a genuine (one-sided) slope instead of the old zero-slope
+    ! fallback when CLL/CRR did not exist.
+    !
+    ! The limited reconstruction is then, per component,
+    !     WL = W_CL + 0.5*phi(rL)*deltaL,  rL = delta_face/deltaL
+    !     WR = W_CR - 0.5*phi(rR)*deltaR,  rR = delta_face/deltaR
+    ! phi multiplies the UPWIND difference, so the ratio it sees is
+    ! downwind/upwind — with that pairing phi(r) <= min(2, 2r) bounds
+    ! the correction by both deltaL and delta_face (TVD), and van Leer
+    ! reduces to the classic harmonic slope 2*deltaL*delta_face /
+    ! (deltaL + delta_face). (The previous code paired phi with the
+    ! inverted ratio deltaL/delta_face: near a discontinuity, where
+    ! delta_face is small and deltaL large, phi -> 2 and the correction
+    ! grew like 2*deltaL — an unbounded extrapolation that drove P < 0
+    ! at the Sod diaphragm and the ramp shock foot for the compressive
+    ! limiters.) phi(1) = 1 recovers the unlimited second-order
+    ! upwind-biased scheme, so lim = 0 is unaffected by the pairing.
+    !
+    ! The Ug argument supplies the boundary-face right state (BC ghost);
+    ! boundary faces stay first-order on the left side.
     !===============================================================
-    subroutine MUSCL_reconstruct(U, Ug, ugrid, face, fconn, fneigh, UL, UR, &
+    subroutine MUSCL_reconstruct(U, Ug, ugrid, face, fconn, lsq, UL, UR, &
                                   limiter_type, muscl_order)
         implicit none
-        type(UGridType), intent(in)     :: ugrid
-        type(FaceType),  intent(in)     :: face
-        type(FaceConn),  intent(in)     :: fconn
-        type(FaceNeighbors), intent(in) :: fneigh
-        real(8), intent(in)  :: U(4, ugrid%nc)
-        real(8), intent(in)  :: Ug(4, ugrid%nf)
-        real(8), intent(out) :: UL(4, ugrid%nf), UR(4, ugrid%nf)
+        type(UGridType),   intent(in) :: ugrid
+        type(FaceType),    intent(in) :: face
+        type(FaceConn),    intent(in) :: fconn
+        type(LSQGradType), intent(in) :: lsq
+        real(8), intent(in)  :: U(neq, ugrid%nc)
+        real(8), intent(in)  :: Ug(neq, ugrid%nf)
+        real(8), intent(out) :: UL(neq, ugrid%nf), UR(neq, ugrid%nf)
         integer, intent(in)  :: limiter_type
         integer, intent(in)  :: muscl_order
-        
-        integer  :: i, k, CL, CR, CLL, CRR, nc
-        real(8)  :: deltaL(4), deltaR(4), delta_face(4)
-        real(8)  :: phi_L(4), phi_R(4), r_ratio(4)
+
+        integer  :: i, k, CL, CR, nc
+        real(8)  :: deltaL(neq), deltaR(neq), delta_face(neq)
+        real(8)  :: phi_L(neq), phi_R(neq), rr
+        real(8)  :: dxf, dyf
         real(8)  :: eps
 
         ! Primitive variable arrays  W = [rho, u, v, P]
-        real(8)  :: W(4, ugrid%nc)
-        real(8)  :: W_CL(4), W_CR(4), W_CLL(4), W_CRR(4), WL(4), WR(4)
+        real(8)  :: W(neq, ugrid%nc)
+        real(8)  :: WL(neq), WR(neq)
+        ! Cell-centered WLSQ gradients of each primitive, laid out so
+        ! gradW(:,:,k) is the contiguous (ngdim, nc) field of variable k.
+        real(8), allocatable :: gradW(:,:,:)
 
         real(8), parameter :: gamma_loc = 1.4d0
         real(8), parameter :: rho_floor = 1.0d-8
@@ -52,7 +93,7 @@ contains
         !==============================================================
         ! Convert ALL cells to primitives W = [rho, u, v, P].
         ! Limiting in W-space guarantees WL(4)=P_L >= P_floor > 0,
-        ! eliminating the "P < 0 → sqrt(-) → NaN" blow-up.
+        ! eliminating the "P < 0 -> sqrt(-) -> NaN" blow-up.
         !==============================================================
         do i = 1, nc
             W(1,i) = U(1,i)
@@ -69,13 +110,21 @@ contains
         end do
 
         !==============================================================
+        ! Cell gradients of each primitive variable (2nd order only)
+        !==============================================================
+        if (muscl_order >= 2) then
+            allocate(gradW(ngdim, nc, neq))
+            do k = 1, neq
+                call lsq_grad_scalar(ugrid, face, fconn, lsq, W(k,:), gradW(:,:,k))
+            end do
+        end if
+
+        !==============================================================
         ! Main face loop
         !==============================================================
         do i = 1, ugrid%nf
-            CL  = fneigh%CL(i)
-            CR  = fneigh%CR(i)
-            CLL = fneigh%CLL(i)
-            CRR = fneigh%CRR(i)
+            CL = fconn%CL(i)
+            CR = fconn%CR(i)
 
             !-----------------------------------------------------------
             ! FIRST-ORDER
@@ -92,7 +141,7 @@ contains
             end if
 
             !-----------------------------------------------------------
-            ! BOUNDARY FACE: first-order (UR will be overwritten by BC)
+            ! BOUNDARY FACE: first-order (UR is the BC ghost state)
             !-----------------------------------------------------------
             if (face%ftype(i) /= 0 .or. CR < 1) then
                 call prim2cons(W(:,CL), UL(:,i), gamma_loc)
@@ -101,46 +150,42 @@ contains
             end if
 
             !-----------------------------------------------------------
-            ! INTERIOR SECOND-ORDER: kappa=0 MUSCL in primitive space
+            ! INTERIOR SECOND-ORDER: gradient-based MUSCL in W-space
             !-----------------------------------------------------------
-            W_CL = W(:,CL)
-            W_CR = W(:,CR)
+            dxf = ugrid%xce(1,CR) - ugrid%xce(1,CL)
+            dyf = ugrid%xce(2,CR) - ugrid%xce(2,CL)
 
-            ! Second neighbors — fall back to zero slope at domain edges
-            if (CLL > 0 .and. CLL <= nc) then
-                W_CLL = W(:,CLL)
-            else
-                W_CLL = W_CL       ! deltaL = 0  →  phi_L = 0  →  1st-order
-            end if
+            delta_face(:) = W(:,CR) - W(:,CL)
+            do k = 1, neq
+                deltaL(k) = 2.0d0*(gradW(1,CL,k)*dxf + gradW(2,CL,k)*dyf) &
+                            - delta_face(k)
+                deltaR(k) = 2.0d0*(gradW(1,CR,k)*dxf + gradW(2,CR,k)*dyf) &
+                            - delta_face(k)
+            end do
 
-            if (CRR > 0 .and. CRR <= nc) then
-                W_CRR = W(:,CRR)
-            else
-                W_CRR = W_CR       ! deltaR = 0  →  phi_R = 0  →  1st-order
-            end if
-
-            deltaL(:)    = W_CL(:) - W_CLL(:)   ! upwind slope at CL
-            deltaR(:)    = W_CRR(:) - W_CR(:)   ! downwind slope at CR
-            delta_face(:)= W_CR(:) - W_CL(:)    ! face-centred jump
-
-            ! Separate limiters for each side
-            do k = 1, 4
-                if (abs(delta_face(k)) > eps) then
-                    r_ratio(k) = deltaL(k) / delta_face(k)
-                    call limiter(r_ratio(k), phi_L(k), limiter_type)
-                    r_ratio(k) = deltaR(k) / delta_face(k)
-                    call limiter(r_ratio(k), phi_R(k), limiter_type)
+            ! Separate limiters for each side. r = delta_face/delta
+            ! (downwind/upwind) because phi multiplies the upwind
+            ! difference; see header comment. Zero upwind difference
+            ! means zero correction either way -> phi = 0.
+            do k = 1, neq
+                if (abs(deltaL(k)) > eps) then
+                    rr = delta_face(k) / deltaL(k)
+                    call limiter(rr, phi_L(k), limiter_type)
                 else
                     phi_L(k) = 0.0d0
+                end if
+                if (abs(deltaR(k)) > eps) then
+                    rr = delta_face(k) / deltaR(k)
+                    call limiter(rr, phi_R(k), limiter_type)
+                else
                     phi_R(k) = 0.0d0
                 end if
             end do
 
-            ! kappa = 0 reconstruction (0.5-factor, van Leer style)
-            WL(:) = W_CL(:) + 0.5d0 * phi_L(:) * deltaL(:)
-            WR(:) = W_CR(:) - 0.5d0 * phi_R(:) * deltaR(:)
+            WL(:) = W(:,CL) + 0.5d0 * phi_L(:) * deltaL(:)
+            WR(:) = W(:,CR) - 0.5d0 * phi_R(:) * deltaR(:)
 
-            ! Clamp: pressure is bounded below by P_floor by construction
+            ! Clamp: keep the reconstructed state physical
             WL(1) = max(WL(1), rho_floor)
             WL(4) = max(WL(4), P_floor)
             WR(1) = max(WR(1), rho_floor)
@@ -151,6 +196,8 @@ contains
 
         end do
 
+        if (allocated(gradW)) deallocate(gradW)
+
     end subroutine MUSCL_reconstruct
 
     !===============================================================
@@ -158,8 +205,8 @@ contains
     !===============================================================
     subroutine prim2cons(W, U_out, gam)
         implicit none
-        real(8), intent(in)  :: W(4), gam
-        real(8), intent(out) :: U_out(4)
+        real(8), intent(in)  :: W(neq), gam
+        real(8), intent(out) :: U_out(neq)
         U_out(1) = W(1)
         U_out(2) = W(1) * W(2)
         U_out(3) = W(1) * W(3)
@@ -167,33 +214,14 @@ contains
     end subroutine prim2cons
 
     !===============================================================
-    ! enforce_physical_bounds kept as belt-and-suspenders guard
-    !===============================================================
-    subroutine enforce_physical_bounds(U_recon, U_cell, rho_min, P_min)
-        implicit none
-        real(8), intent(inout) :: U_recon(4)
-        real(8), intent(in)    :: U_cell(4)
-        real(8), intent(out)   :: rho_min, P_min
-        real(8) :: rho, u, v, E, P
-        real(8), parameter :: gamma = 1.4d0
-        real(8), parameter :: thresh = 1.0d-10
-
-        rho     = U_recon(1)
-        rho_min = rho
-        P_min   = 0.0d0
-
-        if (rho < thresh) then
-            U_recon(:) = U_cell(:);  return
-        end if
-        u = U_recon(2)/rho;  v = U_recon(3)/rho;  E = U_recon(4)
-        P = (gamma-1.0d0)*(E - 0.5d0*rho*(u*u+v*v))
-        P_min = P
-        if (P < thresh) U_recon(:) = U_cell(:)
-
-    end subroutine enforce_physical_bounds
-
-    !===============================================================
-    ! Limiter (subroutine form, as in original)
+    ! Slope limiters phi(r) (Sweby-diagram form).
+    !   0 = none (phi = 1, unlimited second order)
+    !   1 = minmod     (most dissipative TVD limiter)
+    !   2 = van Leer   (smooth, phi -> 2 as r -> inf)
+    !   3 = superbee   (least dissipative / compressive TVD limiter)
+    !   4 = van Albada (smooth, phi -> 1 as r -> inf; between
+    !                   minmod and van Leer in dissipation)
+    ! All return phi = 0 for r <= 0 (local extremum -> first order).
     !===============================================================
     subroutine limiter(r, phi, limiter_type)
         implicit none
@@ -203,10 +231,10 @@ contains
 
         select case(limiter_type)
             case(0);  phi = 1.0d0
-            case(1);  phi = max(0.0d0, min(1.0d0, r))         ! Minmod
-            case(2);  phi = (r + abs(r)) / (1.0d0 + abs(r))   ! Van Leer
+            case(1);  phi = max(0.0d0, min(1.0d0, r))                       ! Minmod
+            case(2);  phi = (r + abs(r)) / (1.0d0 + abs(r))                 ! Van Leer
             case(3);  phi = max(0.0d0, min(2.0d0*r, 1.0d0), min(r, 2.0d0))  ! Superbee
-            case(4);  phi = (r*r + r) / (r*r + 1.0d0)         ! Van Albada
+            case(4);  phi = max(0.0d0, (r*r + r) / (r*r + 1.0d0))           ! Van Albada
             case default; phi = 1.0d0
         end select
 

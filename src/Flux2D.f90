@@ -1,5 +1,6 @@
 module TwoD_SS
     use makegrid          ! <-- gives UGridType, FaceType, FaceConn
+    use gradient_lsq      ! <-- LSQGradType (MUSCL slopes)
     use MUSCL_reconstruction
     use initial_cond
     implicit none
@@ -374,12 +375,12 @@ module TwoD_SS
     end subroutine
 
 ! Add to TwoD_SS module
-    subroutine MSW1_MUSCL(U, gamma, ugrid, face, fconn, fneigh, F, M, Ug, Ap, Am, limiter_type, muscl_order, eps0_in)
+    subroutine MSW1_MUSCL(U, gamma, ugrid, face, fconn, lsq, F, M, Ug, Ap, Am, limiter_type, muscl_order, eps0_in)
         implicit none
         type(UGridType), intent(in) :: ugrid
         type(FaceType), intent(in)  :: face
         type(FaceConn), intent(in)  :: fconn
-        type(FaceNeighbors), intent(in) :: fneigh
+        type(LSQGradType), intent(in) :: lsq
         real(8), intent(inout)      :: U(neq, ugrid%nc)
         real(8), intent(in)         :: gamma, M, Ug(neq, ugrid%nf)
         real(8), intent(in), optional :: eps0_in
@@ -397,9 +398,10 @@ module TwoD_SS
         
         allocate(UL(neq, nf), UR(neq, nf))
         
-        ! 1. Perform MUSCL reconstruction 
-        !    (Returns Conserved UL, UR, but uses Primitives internally)
-        call MUSCL_reconstruct(U, Ug, ugrid, face, fconn, fneigh, UL, UR, limiter_type, muscl_order)
+        ! 1. Perform MUSCL reconstruction
+        !    (Returns Conserved UL, UR, but uses Primitives internally;
+        !     slopes from the Stage 5 WLSQ gradient operator)
+        call MUSCL_reconstruct(U, Ug, ugrid, face, fconn, lsq, UL, UR, limiter_type, muscl_order)
         
         ! 2. Apply Boundary Conditions to UR (Ghost Cells)
         do i = ugrid%nif+1, nf

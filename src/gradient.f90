@@ -88,17 +88,28 @@ contains
 
         do c = 1, ugrid%nc
             det = sxx(c)*syy(c) - sxy(c)*sxy(c)
-            ! det = 0 means the neighbor directions are collinear (or a
-            ! cell has < 2 interior faces) — the 2D gradient is then
-            ! undetermined and the grid/connectivity is broken.
-            if (det <= 1.0d-12 * max(sxx(c)*syy(c), 1.0d-300)) then
-                print *, 'lsq_grad_setup: singular LSQ stencil at cell ', c, &
-                         ' (collinear or missing neighbors), det=', det
+            if (sxx(c) + syy(c) <= 0.0d0) then
+                ! No interior neighbors at all: broken connectivity.
+                print *, 'lsq_grad_setup: cell ', c, ' has no interior neighbors'
                 stop 1
             end if
-            lsq%ixx(c) =  syy(c)/det
-            lsq%iyy(c) =  sxx(c)/det
-            lsq%ixy(c) = -sxy(c)/det
+            if (det <= 1.0d-10 * (sxx(c) + syy(c))**2) then
+                ! Rank-1 stencil: all neighbor directions collinear (e.g.
+                ! a 1-cell-thick grid like the 1D Sod tube, where the only
+                ! interior faces run along one line). The gradient is only
+                ! determined ALONG that line; use the Moore-Penrose
+                ! pseudo-inverse, which gives the exact 1D gradient along
+                ! the neighbor direction and zero across it. For the
+                ! rank-1 PSD matrix S (eigenvalue trace(S)):
+                !     S^+ = S / trace(S)^2
+                lsq%ixx(c) = sxx(c) / (sxx(c) + syy(c))**2
+                lsq%iyy(c) = syy(c) / (sxx(c) + syy(c))**2
+                lsq%ixy(c) = sxy(c) / (sxx(c) + syy(c))**2
+            else
+                lsq%ixx(c) =  syy(c)/det
+                lsq%iyy(c) =  sxx(c)/det
+                lsq%ixy(c) = -sxy(c)/det
+            end if
         end do
 
         deallocate(sxx, sxy, syy)

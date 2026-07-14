@@ -15,7 +15,6 @@ program FVM_Project
     type(FaceType)       :: face
     type(CellConn)       :: cconn
     type(FaceConn)       :: fconn
-    type(FaceNeighbors)  :: fneigh
     type(LSQGradType)    :: lsq
     integer              :: nc
 
@@ -135,7 +134,6 @@ program FVM_Project
     call gridconn(grid, ugrid, face, cconn)
     call faceconncart(grid, ugrid, face, fconn)
     call cell2cell(ugrid, face, cconn, fconn)
-    call face_neighbors(ugrid, face, fconn, cconn, fneigh)
     call lsq_grad_setup(ugrid, face, fconn, lsq)
 
     ! After ugrid is filled in
@@ -178,11 +176,10 @@ program FVM_Project
         write(ke_unit, '(2ES20.12)') time, total_ke(U)
     end if
 
-    ! Write initial condition to separate file
-    call write_tecplot(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), U, gp%Nx, gp%Ny, 'U_init_tec.dat')
-
-    ! Initialize animation file
-    call tecplot_init('solution_animation.plt')
+    ! Initialize animation files: ASCII .dat (python-friendly) and
+    ! binary .plt (Tecplot), same zones in both.
+    call tecplot_init('solution_animation.dat')
+    call tecbin_init('solution_animation.plt')
 
     ! Convert conserved to primitive for initial zone
     call cons2prim(U, fp%gamma, ugrid, face, r, uvel, vvel, velmag, E, P, c, ho)
@@ -191,8 +188,11 @@ program FVM_Project
     V(3,:) = vvel
     V(4,:) = P
 
-    ! Write initial condition as first zone
+    ! Write initial condition to its own file (primitives, matching the
+    ! Density/U/V/P header) and as the first animation zone
+    call write_tecplot(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), V, gp%Nx, gp%Ny, 'U_init_tec.dat')
     call tecplot_write_zone(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), V, gp%Nx, gp%Ny, time, 0)
+    call tecbin_add_zone(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), V, gp%Nx, gp%Ny, time, 0)
 
     print *, 'Number of cells = ', ugrid%nc
     print *, 'Number of faces = ', ugrid%nf
@@ -243,8 +243,8 @@ program FVM_Project
             ! Standard MSW1
             call MSW1(U, fp%gamma, ugrid, face, fconn, F, fp%M, Ug, Ap, Am, sp%eps0)
         elseif (sp%iuem .eq. 1) then
-            ! MSW1 with MUSCL reconstruction
-            call MSW1_MUSCL(U, fp%gamma, ugrid, face, fconn, fneigh, F, fp%M, Ug, Ap, Am, &
+            ! MSW1 with MUSCL reconstruction (WLSQ-gradient slopes)
+            call MSW1_MUSCL(U, fp%gamma, ugrid, face, fconn, lsq, F, fp%M, Ug, Ap, Am, &
                           sp%lim, sp%iflux, sp%eps0)
         end if
         call add_viscous(U)
@@ -300,7 +300,7 @@ program FVM_Project
             if (sp%iuem .eq. 0) then
                 call MSW1(U1, fp%gamma, ugrid, face, fconn, F, fp%M, Ug, Ap, Am, sp%eps0)
             elseif (sp%iuem .eq. 1) then
-                call MSW1_MUSCL(U1, fp%gamma, ugrid, face, fconn, fneigh, F, fp%M, Ug, Ap, Am, sp%lim, sp%iflux, sp%eps0)
+                call MSW1_MUSCL(U1, fp%gamma, ugrid, face, fconn, lsq, F, fp%M, Ug, Ap, Am, sp%lim, sp%iflux, sp%eps0)
             end if
             call add_viscous(U1)
             call update_solution(U1, F, ugrid, face, fconn, res)
@@ -313,7 +313,7 @@ program FVM_Project
             if (sp%iuem .eq. 0) then
                 call MSW1(U2, fp%gamma, ugrid, face, fconn, F, fp%M, Ug, Ap, Am, sp%eps0)
             elseif (sp%iuem .eq. 1) then
-                call MSW1_MUSCL(U2, fp%gamma, ugrid, face, fconn, fneigh, F, fp%M, Ug, Ap, Am, sp%lim, sp%iflux, sp%eps0)
+                call MSW1_MUSCL(U2, fp%gamma, ugrid, face, fconn, lsq, F, fp%M, Ug, Ap, Am, sp%lim, sp%iflux, sp%eps0)
             end if
             call add_viscous(U2)
             call update_solution(U2, F, ugrid, face, fconn, res)
@@ -339,6 +339,7 @@ program FVM_Project
             V(4,:) = P
 
             call tecplot_write_zone(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), V, gp%Nx, gp%Ny, time, i)
+            call tecbin_add_zone(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), V, gp%Nx, gp%Ny, time, i)
             print *, '  --> Output written at iteration ', i
         end if
 
@@ -356,8 +357,9 @@ program FVM_Project
 
     end do
 
-    ! Close animation file
+    ! Close animation files (the binary .plt is assembled here)
     call tecplot_close()
+    call tecbin_close()
     if (sp%probflag == 4) close(ke_unit)
 
     ! Final solution (recomputed from the final U, whatever exit path)
@@ -367,6 +369,7 @@ program FVM_Project
     V(3,:) = vvel
     V(4,:) = P
     call write_tecplot(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), V, gp%Nx, gp%Ny, 'U_final.dat')
+    call write_tecplot_bin(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), V, gp%Nx, gp%Ny, time, 'U_final.plt')
 
     ! Sod runs: compare against the exact Riemann solution (in the
     ! rotated tube frame, so rotated and unrotated runs are directly
@@ -377,8 +380,8 @@ program FVM_Project
     end if
 
     print *, 'Simulation complete!'
-    print *, 'Animation file: solution_animation.plt'
-    print *, 'Final solution: U_final.dat'
+    print *, 'Animation files: solution_animation.plt (binary), solution_animation.dat (ASCII)'
+    print *, 'Final solution:  U_final.plt (binary), U_final.dat (ASCII)'
 
 contains
 
