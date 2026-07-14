@@ -4,7 +4,7 @@ module makegrid
 
     ! Number of conserved equations (2D Euler: rho, rho*u, rho*v, E).
     ! A 3D extension adds rho*w -> change this to 5, nothing else.
-    integer, parameter, public :: neq = 4
+    integer, parameter, public :: ne = 4
 
     ! Specific gas constant for air [J/(kg K)] — single source for the
     ! EOS T = P/(rho*Rgas) (was hardcoded as 287 in several places).
