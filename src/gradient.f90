@@ -26,7 +26,7 @@
 !     call lsq_grad_scalar(ugrid, face, fconn, lsq, f, grad)  ! per field
 !======================================================================
 module gradient_lsq
-    use makegrid
+    use grid_io
     implicit none
 
     ! Spatial dimensions of the gradient (3D: 3, plus dz terms below).
@@ -47,24 +47,24 @@ contains
     ! inverted normal matrix. Call once per grid.
     !------------------------------------------------------------------
     subroutine lsq_grad_setup(ugrid, face, fconn, lsq)
-        type(UGridType),   intent(in)  :: ugrid
-        type(FaceType),    intent(in)  :: face
-        type(FaceConn),    intent(in)  :: fconn
+        type(grid_t),   intent(in)  :: ugrid
+        type(face_t),    intent(in)  :: face
+        type(face_conn_t),    intent(in)  :: fconn
         type(LSQGradType), intent(out) :: lsq
 
         real(8), allocatable :: sxx(:), sxy(:), syy(:)
         integer :: k, c, CL, CR
         real(8) :: dx, dy, w, det
 
-        allocate(lsq%wdx(ugrid%nf), lsq%wdy(ugrid%nf))
-        allocate(lsq%ixx(ugrid%nc), lsq%ixy(ugrid%nc), lsq%iyy(ugrid%nc))
-        allocate(sxx(ugrid%nc), sxy(ugrid%nc), syy(ugrid%nc))
+        allocate(lsq%wdx(ugrid%nff), lsq%wdy(ugrid%nff))
+        allocate(lsq%ixx(ugrid%nel), lsq%ixy(ugrid%nel), lsq%iyy(ugrid%nel))
+        allocate(sxx(ugrid%nel), sxy(ugrid%nel), syy(ugrid%nel))
 
         lsq%wdx(:) = 0.0d0
         lsq%wdy(:) = 0.0d0
         sxx(:) = 0.0d0;  sxy(:) = 0.0d0;  syy(:) = 0.0d0
 
-        do k = 1, ugrid%nf
+        do k = 1, ugrid%nff
             CL = fconn%CL(k)
             CR = fconn%CR(k)
             if (face%ftype(k) /= 0 .or. CR < 1) cycle   ! interior faces only
@@ -86,7 +86,7 @@ contains
             syy(CR) = syy(CR) + w*dy*dy
         end do
 
-        do c = 1, ugrid%nc
+        do c = 1, ugrid%nel
             det = sxx(c)*syy(c) - sxy(c)*sxy(c)
             if (sxx(c) + syy(c) <= 0.0d0) then
                 ! No interior neighbors at all: broken connectivity.
@@ -120,24 +120,24 @@ contains
     ! grad(1,:) = df/dx, grad(2,:) = df/dy at the cell centers.
     !------------------------------------------------------------------
     subroutine lsq_grad_scalar(ugrid, face, fconn, lsq, f, grad)
-        type(UGridType),   intent(in)  :: ugrid
-        type(FaceType),    intent(in)  :: face
-        type(FaceConn),    intent(in)  :: fconn
+        type(grid_t),   intent(in)  :: ugrid
+        type(face_t),    intent(in)  :: face
+        type(face_conn_t),    intent(in)  :: fconn
         type(LSQGradType), intent(in)  :: lsq
-        real(8),           intent(in)  :: f(ugrid%nc)
-        real(8),           intent(out) :: grad(ngdim, ugrid%nc)
+        real(8),           intent(in)  :: f(ugrid%nel)
+        real(8),           intent(out) :: grad(ngdim, ugrid%nel)
 
         real(8), allocatable :: rx(:), ry(:)
         integer :: k, c, CL, CR
         real(8) :: df
 
-        allocate(rx(ugrid%nc), ry(ugrid%nc))
+        allocate(rx(ugrid%nel), ry(ugrid%nel))
         rx(:) = 0.0d0
         ry(:) = 0.0d0
 
         ! RHS assembly: one pass over interior faces, each face feeds
         ! both cells with the identical product ((-dx)*(-df) = dx*df).
-        do k = 1, ugrid%nf
+        do k = 1, ugrid%nff
             CL = fconn%CL(k)
             CR = fconn%CR(k)
             if (face%ftype(k) /= 0 .or. CR < 1) cycle
@@ -149,7 +149,7 @@ contains
             ry(CR) = ry(CR) + lsq%wdy(k)*df
         end do
 
-        do c = 1, ugrid%nc
+        do c = 1, ugrid%nel
             grad(1,c) = lsq%ixx(c)*rx(c) + lsq%ixy(c)*ry(c)
             grad(2,c) = lsq%ixy(c)*rx(c) + lsq%iyy(c)*ry(c)
         end do

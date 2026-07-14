@@ -1,5 +1,5 @@
 module MUSCL_reconstruction
-    use makegrid
+    use grid_io
     use gradient_lsq
     implicit none
 
@@ -60,27 +60,27 @@ contains
     subroutine MUSCL_reconstruct(U, Ug, ugrid, face, fconn, lsq, UL, UR, &
                                   limiter_type, muscl_order)
         implicit none
-        type(UGridType),   intent(in) :: ugrid
-        type(FaceType),    intent(in) :: face
-        type(FaceConn),    intent(in) :: fconn
+        type(grid_t),   intent(in) :: ugrid
+        type(face_t),    intent(in) :: face
+        type(face_conn_t),    intent(in) :: fconn
         type(LSQGradType), intent(in) :: lsq
-        real(8), intent(in)  :: U(neq, ugrid%nc)
-        real(8), intent(in)  :: Ug(neq, ugrid%nf)
-        real(8), intent(out) :: UL(neq, ugrid%nf), UR(neq, ugrid%nf)
+        real(8), intent(in)  :: U(ne, ugrid%nel)
+        real(8), intent(in)  :: Ug(ne, ugrid%nff)
+        real(8), intent(out) :: UL(ne, ugrid%nff), UR(ne, ugrid%nff)
         integer, intent(in)  :: limiter_type
         integer, intent(in)  :: muscl_order
 
-        integer  :: i, k, CL, CR, nc
-        real(8)  :: deltaL(neq), deltaR(neq), delta_face(neq)
-        real(8)  :: phi_L(neq), phi_R(neq), rr
+        integer  :: i, k, CL, CR, nel
+        real(8)  :: deltaL(ne), deltaR(ne), delta_face(ne)
+        real(8)  :: phi_L(ne), phi_R(ne), rr
         real(8)  :: dxf, dyf
         real(8)  :: eps
 
         ! Primitive variable arrays  W = [rho, u, v, P]
-        real(8)  :: W(neq, ugrid%nc)
-        real(8)  :: WL(neq), WR(neq)
+        real(8)  :: W(ne, ugrid%nel)
+        real(8)  :: WL(ne), WR(ne)
         ! Cell-centered WLSQ gradients of each primitive, laid out so
-        ! gradW(:,:,k) is the contiguous (ngdim, nc) field of variable k.
+        ! gradW(:,:,k) is the contiguous (ngdim, nel) field of variable k.
         real(8), allocatable :: gradW(:,:,:)
 
         real(8), parameter :: gamma_loc = 1.4d0
@@ -88,14 +88,14 @@ contains
         real(8), parameter :: P_floor   = 1.0d-8
 
         eps = 1.0d-14
-        nc  = ugrid%nc
+        nel  = ugrid%nel
 
         !==============================================================
         ! Convert ALL cells to primitives W = [rho, u, v, P].
         ! Limiting in W-space guarantees WL(4)=P_L >= P_floor > 0,
         ! eliminating the "P < 0 -> sqrt(-) -> NaN" blow-up.
         !==============================================================
-        do i = 1, nc
+        do i = 1, nel
             W(1,i) = U(1,i)
             if (U(1,i) > rho_floor) then
                 W(2,i) = U(2,i) / U(1,i)
@@ -113,8 +113,8 @@ contains
         ! Cell gradients of each primitive variable (2nd order only)
         !==============================================================
         if (muscl_order >= 2) then
-            allocate(gradW(ngdim, nc, neq))
-            do k = 1, neq
+            allocate(gradW(ngdim, nel, ne))
+            do k = 1, ne
                 call lsq_grad_scalar(ugrid, face, fconn, lsq, W(k,:), gradW(:,:,k))
             end do
         end if
@@ -122,7 +122,7 @@ contains
         !==============================================================
         ! Main face loop
         !==============================================================
-        do i = 1, ugrid%nf
+        do i = 1, ugrid%nff
             CL = fconn%CL(i)
             CR = fconn%CR(i)
 
@@ -156,7 +156,7 @@ contains
             dyf = ugrid%xce(2,CR) - ugrid%xce(2,CL)
 
             delta_face(:) = W(:,CR) - W(:,CL)
-            do k = 1, neq
+            do k = 1, ne
                 deltaL(k) = 2.0d0*(gradW(1,CL,k)*dxf + gradW(2,CL,k)*dyf) &
                             - delta_face(k)
                 deltaR(k) = 2.0d0*(gradW(1,CR,k)*dxf + gradW(2,CR,k)*dyf) &
@@ -167,7 +167,7 @@ contains
             ! (downwind/upwind) because phi multiplies the upwind
             ! difference; see header comment. Zero upwind difference
             ! means zero correction either way -> phi = 0.
-            do k = 1, neq
+            do k = 1, ne
                 if (abs(deltaL(k)) > eps) then
                     rr = delta_face(k) / deltaL(k)
                     call limiter(rr, phi_L(k), limiter_type)
@@ -205,8 +205,8 @@ contains
     !===============================================================
     subroutine prim2cons(W, U_out, gam)
         implicit none
-        real(8), intent(in)  :: W(neq), gam
-        real(8), intent(out) :: U_out(neq)
+        real(8), intent(in)  :: W(ne), gam
+        real(8), intent(out) :: U_out(ne)
         U_out(1) = W(1)
         U_out(2) = W(1) * W(2)
         U_out(3) = W(1) * W(3)
