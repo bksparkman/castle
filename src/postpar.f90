@@ -1,6 +1,6 @@
 module postpar
-    use makegrid
-    use TwoD_SS
+    use grid_io
+    use flux_inviscid
     implicit none
 
     integer, save :: tec_unit = 20
@@ -25,31 +25,6 @@ module postpar
 contains
 
     !===============================================================
-    subroutine write_U(ugrid, U, filename)
-        use makegrid
-        implicit none
-
-        type(UGridType), intent(in) :: ugrid
-        real(8), intent(in)         :: U(neq, ugrid%nc)
-        character(*), intent(in)    :: filename
-
-        integer :: i, nc
-
-        nc = ugrid%nc
-
-        open(33, file=filename, status='replace', action='write')
-
-        ! Header (optional)
-        write(33, '(A)') '# cell_index     U(1:neq)'
-
-        do i = 1, nc
-            write(33,*) i, U(:,i)
-        end do
-
-        close(33)
-    end subroutine write_U
-    
-    !===============================================================
     ! Initialize the Tecplot file (call once at the beginning)
     !===============================================================
     subroutine tecplot_init(filename)
@@ -70,28 +45,28 @@ contains
     !===============================================================
     ! Write a single zone (call every N iterations)
     !===============================================================
-    subroutine tecplot_write_zone(ugrid, xc, yc, U, Nx, Ny, time, iteration)
+    subroutine tecplot_write_zone(ugrid, xc, yc, V, Nx, Ny, time, iteration)
         implicit none
-        type(UGridType), intent(in) :: ugrid
+        type(grid_t), intent(in) :: ugrid
         integer, intent(in) :: Nx, Ny, iteration
-        real(8), intent(in) :: xc(:), yc(:), U(neq,ugrid%nc), time
+        real(8), intent(in) :: xc(:), yc(:), V(ne,ugrid%nel), time
         integer :: i, j, k
-        
+
         if (.not. tec_file_open) then
             print *, 'Error: Tecplot file not initialized!'
             return
         end if
-        
+
         ! Write zone header with solution time
         write(tec_unit,'("ZONE T=""Iter",I0,""", I=",I0,", J=",I0,", F=POINT, SOLUTIONTIME=",1PE14.6)') iteration, Nx, Ny, time
 
 
-        
+
         ! Write data points in row-wise order (j-fastest for structured grid)
         k = 1
         do j = 1, Ny
             do i = 1, Nx
-                write(tec_unit,'(6E20.12)') xc(k), yc(k), U(1,k), U(2,k), U(3,k), U(4,k)
+                write(tec_unit,'(6E20.12)') xc(k), yc(k), V(1,k), V(2,k), V(3,k), V(4,k)
                 k = k + 1
             end do
         end do
@@ -117,17 +92,17 @@ contains
     !===============================================================
     ! Legacy routine for single-zone output (backward compatible)
     !===============================================================
-    subroutine write_tecplot(ugrid, xc, yc, U, Nx, Ny, filename)
+    subroutine write_tecplot(ugrid, xc, yc, V, Nx, Ny, filename)
         implicit none
-        type(UGridType), intent(in) :: ugrid
+        type(grid_t), intent(in) :: ugrid
         integer, intent(in) :: Nx, Ny
-        real(8), intent(in) :: xc(:), yc(:), U(neq,ugrid%nc)
+        real(8), intent(in) :: xc(:), yc(:), V(ne,ugrid%nel)
         character(len=*), intent(in) :: filename
         integer :: i, j, k
-        integer :: nc
+        integer :: nel
         integer :: ios
-        
-        nc = ugrid%nc
+
+        nel = ugrid%nel
         open(unit=21, file=filename, status='replace', action='write', iostat=ios)
         if (ios /= 0) stop 'Cannot open file'
 
@@ -139,7 +114,7 @@ contains
         k = 1
         do j = 1, Ny
             do i = 1, Nx
-                write(21,'(6E20.12)') xc(k), yc(k), U(1,k), U(2,k), U(3,k), U(4,k)
+                write(21,'(6E20.12)') xc(k), yc(k), V(1,k), V(2,k), V(3,k), V(4,k)
                 k = k + 1
             end do
         end do
@@ -153,10 +128,10 @@ contains
     ! solver (Toro, "Riemann Solvers...", ch. 4): Newton iteration
     ! for p*, then wave-by-wave sampling.
     !===============================================================
-    subroutine sod_exact(gamma, rhoL, uL, PL, rhoR, uR, PR, xi, rho, u, P)
+    subroutine sod_exact(gamma, rhoL, uL, PL, rhoR, uR, PR, xi, rho, u, p)
         implicit none
         real(8), intent(in)  :: gamma, rhoL, uL, PL, rhoR, uR, PR, xi
-        real(8), intent(out) :: rho, u, P
+        real(8), intent(out) :: rho, u, p
 
         real(8) :: aL, aR, ps, us, pold, fL, fR, dfL, dfR, change
         real(8) :: g1, g2, g3, g4, g5, g6, g7
@@ -204,11 +179,11 @@ contains
                 ! Left shock
                 SL = uL - aL*sqrt(g2*ps/PL + g1)
                 if (xi <= SL) then
-                    rho = rhoL; u = uL; P = PL
+                    rho = rhoL; u = uL; p = PL
                 else
                     rho = rhoL*(ps/PL + g6)/(g6*ps/PL + 1.0d0)
                     u   = us
-                    P   = ps
+                    p   = ps
                 end if
             else
                 ! Left rarefaction
@@ -216,17 +191,17 @@ contains
                 aSL = aL*(ps/PL)**g1
                 STL = us - aSL
                 if (xi <= SHL) then
-                    rho = rhoL; u = uL; P = PL
+                    rho = rhoL; u = uL; p = PL
                 elseif (xi >= STL) then
                     rho = rhoL*(ps/PL)**(1.0d0/gamma)
                     u   = us
-                    P   = ps
+                    p   = ps
                 else
                     ! Inside the fan
                     u   = g5*(aL + g7*uL + xi)
                     a   = g5*(aL + g7*(uL - xi))
                     rho = rhoL*(a/aL)**g4
-                    P   = PL*(a/aL)**g3
+                    p   = PL*(a/aL)**g3
                 end if
             end if
         else
@@ -235,11 +210,11 @@ contains
                 ! Right shock
                 SR = uR + aR*sqrt(g2*ps/PR + g1)
                 if (xi >= SR) then
-                    rho = rhoR; u = uR; P = PR
+                    rho = rhoR; u = uR; p = PR
                 else
                     rho = rhoR*(ps/PR + g6)/(g6*ps/PR + 1.0d0)
                     u   = us
-                    P   = ps
+                    p   = ps
                 end if
             else
                 ! Right rarefaction
@@ -247,16 +222,16 @@ contains
                 aSR = aR*(ps/PR)**g1
                 STR = us + aSR
                 if (xi >= SHR) then
-                    rho = rhoR; u = uR; P = PR
+                    rho = rhoR; u = uR; p = PR
                 elseif (xi <= STR) then
                     rho = rhoR*(ps/PR)**(1.0d0/gamma)
                     u   = us
-                    P   = ps
+                    p   = ps
                 else
                     u   = g5*(-aR + g7*uR + xi)
                     a   = g5*(aR - g7*(uR - xi))
                     rho = rhoR*(a/aR)**g4
-                    P   = PR*(a/aR)**g3
+                    p   = PR*(a/aR)**g3
                 end if
             end if
         end if
@@ -297,8 +272,8 @@ contains
     subroutine compare_sod(ugrid, V, time, theta_deg, xsplit, gamma, &
                            rhoL, uL, PL, rhoR, uR, PR, fname)
         implicit none
-        type(UGridType), intent(in) :: ugrid
-        real(8), intent(in) :: V(neq, ugrid%nc), time, theta_deg, xsplit, gamma
+        type(grid_t), intent(in) :: ugrid
+        real(8), intent(in) :: V(ne, ugrid%nel), time, theta_deg, xsplit, gamma
         real(8), intent(in) :: rhoL, uL, PL, rhoR, uR, PR
         character(len=*), intent(in) :: fname
 
@@ -306,12 +281,12 @@ contains
         real(8) :: rho_e, u_e, P_e
         real(8) :: err_r, err_u, err_P                  ! running L1 sums
         real(8) :: linf_r, linf_u, linf_P, vtr_max
-        integer :: k, nc, iu
+        integer :: k, nel, iu
 
         th = theta_deg * atan(1.0d0) / 45.0d0
         ct = cos(th)
         st = sin(th)
-        nc = ugrid%nc
+        nel = ugrid%nel
 
         err_r = 0.0d0; err_u = 0.0d0; err_P = 0.0d0
         linf_r = 0.0d0; linf_u = 0.0d0; linf_P = 0.0d0
@@ -320,7 +295,7 @@ contains
         open(newunit=iu, file=fname, status='replace', action='write')
         write(iu,'(A)') '#   x_axial        rho_num         rho_exact       u_ax_num        u_ax_exact      P_num           P_exact         v_trans_num'
 
-        do k = 1, nc
+        do k = 1, nel
             xax =  ugrid%xce(1,k)*ct + ugrid%xce(2,k)*st
             uax =  V(2,k)*ct + V(3,k)*st
             vtr = -V(2,k)*st + V(3,k)*ct
@@ -340,9 +315,9 @@ contains
         close(iu)
 
         print *, '--- Sod exact-solution comparison at t =', time, '---'
-        print '(A,E12.4,A,E12.4)', '  rho: L1 = ', err_r/nc, '   Linf = ', linf_r
-        print '(A,E12.4,A,E12.4)', '  u  : L1 = ', err_u/nc, '   Linf = ', linf_u
-        print '(A,E12.4,A,E12.4)', '  P  : L1 = ', err_P/nc, '   Linf = ', linf_P
+        print '(A,E12.4,A,E12.4)', '  rho: L1 = ', err_r/nel, '   Linf = ', linf_r
+        print '(A,E12.4,A,E12.4)', '  u  : L1 = ', err_u/nel, '   Linf = ', linf_u
+        print '(A,E12.4,A,E12.4)', '  P  : L1 = ', err_P/nel, '   Linf = ', linf_P
         print '(A,E12.4)',         '  max |v_transverse| = ', vtr_max
         print *, '  profile written to ', trim(fname)
 
@@ -387,9 +362,9 @@ contains
     ! V(1:4,:) = (rho, u, v, P), k running j-fastest over (Nx, Ny).
     subroutine tecbin_add_zone(ugrid, xc, yc, V, Nx, Ny, time, iteration)
         implicit none
-        type(UGridType), intent(in) :: ugrid
+        type(grid_t), intent(in) :: ugrid
         integer, intent(in) :: Nx, Ny, iteration
-        real(8), intent(in) :: xc(:), yc(:), V(neq, ugrid%nc), time
+        real(8), intent(in) :: xc(:), yc(:), V(ne, ugrid%nel), time
 
         real(8), allocatable :: tmp(:,:,:)
         real(8), allocatable :: ttmp(:)
@@ -517,9 +492,9 @@ contains
     ! its own binary .plt file (used for the final solution).
     subroutine write_tecplot_bin(ugrid, xc, yc, V, Nx, Ny, time, filename)
         implicit none
-        type(UGridType), intent(in) :: ugrid
+        type(grid_t), intent(in) :: ugrid
         integer, intent(in) :: Nx, Ny
-        real(8), intent(in) :: xc(:), yc(:), V(neq, ugrid%nc), time
+        real(8), intent(in) :: xc(:), yc(:), V(ne, ugrid%nel), time
         character(len=*), intent(in) :: filename
 
         ! Preserve any in-progress animation buffer around the call

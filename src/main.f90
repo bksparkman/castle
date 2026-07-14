@@ -1,22 +1,22 @@
 program FVM_Project
-    use makegrid
+    use grid_io
     use input_params
     use initial_cond
-    use TwoD_SS
+    use flux_inviscid
     use timestep
     use postpar
-    use gradient_lsq
-    use visc_fluxes
+    use grad_lsq
+    use flux_viscous
     implicit none
 
     ! Grid / Setup Parameters
     type(GridType)       :: grid
-    type(UGridType)      :: ugrid
-    type(FaceType)       :: face
-    type(CellConn)       :: cconn
-    type(FaceConn)       :: fconn
-    type(LSQGradType)    :: lsq
-    integer              :: nc
+    type(grid_t)      :: ugrid
+    type(face_t)       :: face
+    type(cell_conn_t)       :: cconn
+    type(face_conn_t)       :: fconn
+    type(grad_work_t)    :: lsq
+    integer              :: nel
 
     ! All run parameters come from the namelist file named on the
     ! command line (defaults reproduce the ramp case).
@@ -31,11 +31,11 @@ program FVM_Project
     logical              :: unsteady, laststep
 
     ! Solution variable
-    real(8), allocatable :: U(:,:), F(:,:), res(:,:), U_old(:,:), V(:,:), Ug(:,:)
-    real(8), allocatable :: U1(:,:), U2(:,:)      ! SSP-RK3 stage arrays
-    real(8), allocatable :: Fv(:,:)               ! viscous face fluxes
-    real(8), allocatable :: r(:), uvel(:), vvel(:), velmag(:)
-    real(8), allocatable :: E(:), P(:), c(:), ho(:)
+    real(8), allocatable :: BigU(:,:), flux(:,:), duex(:,:), BigU_old(:,:), Vprim(:,:), BigU_ghost(:,:)
+    real(8), allocatable :: BigU1(:,:), BigU2(:,:)      ! SSP-RK3 stage arrays
+    real(8), allocatable :: flux_v(:,:)               ! viscous face fluxes
+    real(8), allocatable :: r(:), u(:), v(:), velmag(:)
+    real(8), allocatable :: E(:), p(:), c(:), ho(:)
     real(8), allocatable :: rho_residual(:), rho_residual_L2(:)
     real(8), allocatable :: Ap(:,:,:), Am(:,:,:)
     real(8), allocatable :: deltaU(:,:)
@@ -43,6 +43,7 @@ program FVM_Project
 
     ! Loop / rotation helpers
     integer              :: i, j
+    integer              :: iter   ! main solver loop counter (kept distinct from i=cell)
     real(8)              :: th, ct, st, xr, yr
     integer, allocatable :: ftype_i(:,:), ftype_j(:,:), zn_i(:,:), zn_j(:,:)
 
@@ -137,35 +138,35 @@ program FVM_Project
     call lsq_grad_setup(ugrid, face, fconn, lsq)
 
     ! After ugrid is filled in
-    allocate(U(neq, ugrid%nc))
-    allocate(res(neq, ugrid%nc), U_old(neq, ugrid%nc), V(neq, ugrid%nc))
-    allocate(F(neq, ugrid%nf), Ap(neq,neq,ugrid%nf), Am(neq,neq,ugrid%nf))
-    allocate(Fv(neq, ugrid%nf))
-    allocate(U1(neq, ugrid%nc), U2(neq, ugrid%nc))
-    allocate(r(ugrid%nc), uvel(ugrid%nc), vvel(ugrid%nc), velmag(ugrid%nc))
-    allocate(E(ugrid%nc), P(ugrid%nc), c(ugrid%nc), ho(ugrid%nc))
-    allocate(Ug(neq, ugrid%nf))
-    allocate(rho_residual(ugrid%nc), rho_residual_L2(sp%nstop))
-    allocate(deltaU(neq, ugrid%nc))
-    allocate(E_mat(neq,neq,ugrid%nf))
+    allocate(BigU(ne, ugrid%nel))
+    allocate(duex(ne, ugrid%nel), BigU_old(ne, ugrid%nel), Vprim(ne, ugrid%nel))
+    allocate(flux(ne, ugrid%nff), Ap(ne,ne,ugrid%nff), Am(ne,ne,ugrid%nff))
+    allocate(flux_v(ne, ugrid%nff))
+    allocate(BigU1(ne, ugrid%nel), BigU2(ne, ugrid%nel))
+    allocate(r(ugrid%nel), u(ugrid%nel), v(ugrid%nel), velmag(ugrid%nel))
+    allocate(E(ugrid%nel), p(ugrid%nel), c(ugrid%nel), ho(ugrid%nel))
+    allocate(BigU_ghost(ne, ugrid%nff))
+    allocate(rho_residual(ugrid%nel), rho_residual_L2(sp%nstop))
+    allocate(deltaU(ne, ugrid%nel))
+    allocate(E_mat(ne,ne,ugrid%nff))
 
-    res(:,:) = 0.0d0
-    F(:,:) = 0.0d0
-    Fv(:,:) = 0.0d0
+    duex(:,:) = 0.0d0
+    flux(:,:) = 0.0d0
+    flux_v(:,:) = 0.0d0
     E_mat(:,:,:) = 0.0d0            ! implicit_BC only fills boundary faces
 
     ! Now, initialize before starting loop
     if (sp%probflag .eq. 0) then
-        call initialize_Sod(ugrid, U, fp%gamma, fp%rhoL, fp%uL, fp%PL, &
+        call initialize_Sod(ugrid, BigU, fp%gamma, fp%rhoL, fp%uL, fp%PL, &
                             fp%rhoR, fp%uR, fp%PR, fp%xsplit, gp%rot_angle)
     elseif (sp%probflag .eq. 1) then
-        call initialize_Ramp(ugrid, U, fp%r0, fp%P0, fp%gamma, fp%M)
+        call initialize_Ramp(ugrid, BigU, fp%r0, fp%P0, fp%gamma, fp%M)
     elseif (sp%probflag .eq. 2) then
-        call initialize_cyl(ugrid, U, fp%r0, fp%P0, fp%gamma, fp%M)
+        call initialize_cyl(ugrid, BigU, fp%r0, fp%P0, fp%gamma, fp%M)
     elseif (sp%probflag .eq. 3) then
-        call initialize_Ramp(ugrid, U, fp%r0, fp%P0, fp%gamma, fp%M)   ! uniform freestream
+        call initialize_Ramp(ugrid, BigU, fp%r0, fp%P0, fp%gamma, fp%M)   ! uniform freestream
     elseif (sp%probflag .eq. 4) then
-        call initialize_TG(ugrid, U, fp%gamma, fp%r0, fp%P0, fp%M, gp%Lx)
+        call initialize_TG(ugrid, BigU, fp%gamma, fp%r0, fp%P0, fp%M, gp%Lx)
     end if
 
     ! Taylor-Green: track total kinetic energy every step (viscous
@@ -173,7 +174,7 @@ program FVM_Project
     if (sp%probflag == 4) then
         open(newunit=ke_unit, file='tg_ke.dat', status='replace', action='write')
         write(ke_unit, '(A)') '# time    KE = sum 0.5*rho*|u|^2*vol'
-        write(ke_unit, '(2ES20.12)') time, total_ke(U)
+        write(ke_unit, '(2ES20.12)') time, total_ke(BigU)
     end if
 
     ! Initialize animation files: ASCII .dat (python-friendly) and
@@ -182,22 +183,22 @@ program FVM_Project
     call tecbin_init('solution_animation.plt')
 
     ! Convert conserved to primitive for initial zone
-    call cons2prim(U, fp%gamma, ugrid, face, r, uvel, vvel, velmag, E, P, c, ho)
-    V(1,:) = r
-    V(2,:) = uvel
-    V(3,:) = vvel
-    V(4,:) = P
+    call cons2prim(BigU, fp%gamma, ugrid, face, r, u, v, velmag, E, p, c, ho)
+    Vprim(1,:) = r
+    Vprim(2,:) = u
+    Vprim(3,:) = v
+    Vprim(4,:) = p
 
     ! Write initial condition to its own file (primitives, matching the
-    ! Density/U/V/P header) and as the first animation zone
-    call write_tecplot(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), V, gp%Nx, gp%Ny, 'U_init_tec.dat')
-    call tecplot_write_zone(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), V, gp%Nx, gp%Ny, time, 0)
-    call tecbin_add_zone(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), V, gp%Nx, gp%Ny, time, 0)
+    ! Density/BigU/Vprim/p header) and as the first animation zone
+    call write_tecplot(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), Vprim, gp%Nx, gp%Ny, 'U_init_tec.dat')
+    call tecplot_write_zone(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), Vprim, gp%Nx, gp%Ny, time, 0)
+    call tecbin_add_zone(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), Vprim, gp%Nx, gp%Ny, time, 0)
 
-    print *, 'Number of cells = ', ugrid%nc
-    print *, 'Number of faces = ', ugrid%nf
+    print *, 'Number of cells = ', ugrid%nel
+    print *, 'Number of faces = ', ugrid%nff
 
-    nc = ugrid%nc
+    nel = ugrid%nel
     print *, "Minimum cell volume is ", minval(ugrid%vol(:))
 
     print *, "---Beginning Iterations"
@@ -206,8 +207,8 @@ program FVM_Project
 
     call implicit_BC(ugrid, face, fconn, cconn, E_mat)
 
-    do i = 1, sp%nstop
-        U_old(:,:) = U(:,:)
+    do iter = 1, sp%nstop
+        BigU_old(:,:) = BigU(:,:)
         rho_residual(:) = 0.0d0
         ! CFL ramp only for implicit (tflag==2). These are TRUE CFLs, so
         ! explicit must stay near ~0.8; only implicit benefits from ramping.
@@ -221,14 +222,14 @@ program FVM_Project
         ! straight back into the CFL couples the two and can lock the
         ! solver into a period-2 limit cycle at the shock.
         if (sp%tflag == 2) then
-            CFL = min(sp%CFL_max, sp%CFL * sp%CFL_growth**(i-1))
-            if (sp%CFL_ser > 0.0d0 .and. i > 1 .and. res_min > 0.0d0) then
+            CFL = min(sp%CFL_max, sp%CFL * sp%CFL_growth**(iter-1))
+            if (sp%CFL_ser > 0.0d0 .and. iter > 1 .and. res_min > 0.0d0) then
                 CFL = min(CFL, max(sp%CFL, sp%CFL_ser * sp%CFL * &
                           rho_residual_L2(1) / res_min))
             end if
         end if
 
-        call compute_timestep(CFL, fp%gamma, U, dt, ugrid, face, fconn, &
+        call compute_timestep(CFL, fp%gamma, BigU, dt, ugrid, face, fconn, &
                               sp%ivisc, fp%visc_law, fp%mu0, fp%Prandtl)
 
         ! Time-accurate runs land exactly on t_end
@@ -237,120 +238,120 @@ program FVM_Project
             laststep = .true.
         end if
 
-        call makeghosts(ugrid, face, fconn, U, fp%gamma, Ug, fp%M, fp%r0, fp%P0, fp%T0)
+        call makeghosts(ugrid, face, fconn, BigU, fp%gamma, BigU_ghost, fp%M, fp%r0, fp%P0, fp%T0)
 
         if (sp%iuem .eq. 0) then
             ! Standard MSW1
-            call MSW1(U, fp%gamma, ugrid, face, fconn, F, fp%M, Ug, Ap, Am, sp%eps0)
+            call MSW1(BigU, fp%gamma, ugrid, face, fconn, flux, fp%M, BigU_ghost, Ap, Am, sp%eps0)
         elseif (sp%iuem .eq. 1) then
             ! MSW1 with MUSCL reconstruction (WLSQ-gradient slopes)
-            call MSW1_MUSCL(U, fp%gamma, ugrid, face, fconn, lsq, F, fp%M, Ug, Ap, Am, &
+            call MSW1_MUSCL(BigU, fp%gamma, ugrid, face, fconn, lsq, flux, fp%M, BigU_ghost, Ap, Am, &
                           sp%lim, sp%iflux, sp%eps0)
         end if
-        call add_viscous(U)
+        call add_viscous(BigU)
 
         ! Viscous LHS Jacobians (chapter Eq. 53): fold the compact
         ! (thin-layer) viscous linearization into the split Jacobians
         ! before the implicit solve consumes them.
         if (sp%tflag == 2 .and. sp%ivisc /= 0) then
-            call add_visc_jacobians(ugrid, face, fconn, U, Ug, fp%gamma, &
+            call add_visc_jacobians(ugrid, face, fconn, BigU, BigU_ghost, fp%gamma, &
                                     fp%visc_law, fp%mu0, fp%Prandtl, Ap, Am)
         end if
 
         !Returns Flux * Face Area. Need to multiply by dt/Vol
-        call update_solution(U, F, ugrid, face, fconn, res)
+        call update_solution(BigU, flux, ugrid, face, fconn, duex)
 
-        do j = 1, nc
-            rho_residual(j) = rho_residual(j) + res(1,j)**2 / ugrid%vol(j)
+        do i = 1, nel
+            rho_residual(i) = rho_residual(i) + duex(1,i)**2 / ugrid%vol(i)
         end do
 
-        rho_residual_L2(i) = sqrt(sum(rho_residual))
-        if (i == 1) then
+        rho_residual_L2(iter) = sqrt(sum(rho_residual))
+        if (iter == 1) then
             res_min = rho_residual_L2(1)
         else
-            res_min = min(res_min, rho_residual_L2(i))
+            res_min = min(res_min, rho_residual_L2(iter))
         end if
 
         if (sp%tflag == 1) then
             ! Forward Euler
-            do j = 1, nc
-                U(:,j) = U(:,j) + dt / ugrid%vol(j) * res(:,j)
+            do i = 1, nel
+                BigU(:,i) = BigU(:,i) + dt / ugrid%vol(i) * duex(:,i)
             end do
 
         elseif (sp%tflag == 2) then
             ! Implicit: DP-LUR point relaxation or DPLR line relaxation
             if (sp%imeth == 1) then
-                call dplur_point(ugrid, face, fconn, Ap, Am, E_mat, dt, sp%kmax_imp, res, deltaU)
+                call dplur_point(ugrid, face, fconn, Ap, Am, E_mat, dt, sp%kmax_imp, duex, deltaU)
             else
-                call dplr_lines(ugrid, face, fconn, cconn, Ap, Am, E_mat, dt, sp%kmax_imp, res, deltaU)
+                call dplr_lines(ugrid, face, fconn, cconn, Ap, Am, E_mat, dt, sp%kmax_imp, duex, deltaU)
             end if
-            U(:,:) = U(:,:) + deltaU(:,:)
+            BigU(:,:) = BigU(:,:) + deltaU(:,:)
 
         elseif (sp%tflag == 3) then
             ! SSP-RK3 (Shu-Osher 1988)
-            ! res already holds L(U^n) from the stage-1 flux evaluation above.
+            ! duex already holds L(BigU^n) from the stage-1 flux evaluation above.
 
-            ! Stage 1: U1 = U^n + dt * L(U^n)
-            do j = 1, nc
-                U1(:,j) = U(:,j) + dt / ugrid%vol(j) * res(:,j)
+            ! Stage 1: BigU1 = BigU^n + dt * L(BigU^n)
+            do i = 1, nel
+                BigU1(:,i) = BigU(:,i) + dt / ugrid%vol(i) * duex(:,i)
             end do
 
-            ! Stage 2: L(U1)
-            call makeghosts(ugrid, face, fconn, U1, fp%gamma, Ug, fp%M, fp%r0, fp%P0, fp%T0)
+            ! Stage 2: L(BigU1)
+            call makeghosts(ugrid, face, fconn, BigU1, fp%gamma, BigU_ghost, fp%M, fp%r0, fp%P0, fp%T0)
             if (sp%iuem .eq. 0) then
-                call MSW1(U1, fp%gamma, ugrid, face, fconn, F, fp%M, Ug, Ap, Am, sp%eps0)
+                call MSW1(BigU1, fp%gamma, ugrid, face, fconn, flux, fp%M, BigU_ghost, Ap, Am, sp%eps0)
             elseif (sp%iuem .eq. 1) then
-                call MSW1_MUSCL(U1, fp%gamma, ugrid, face, fconn, lsq, F, fp%M, Ug, Ap, Am, sp%lim, sp%iflux, sp%eps0)
+                call MSW1_MUSCL(BigU1, fp%gamma, ugrid, face, fconn, lsq, flux, fp%M, BigU_ghost, Ap, Am, sp%lim, sp%iflux, sp%eps0)
             end if
-            call add_viscous(U1)
-            call update_solution(U1, F, ugrid, face, fconn, res)
-            do j = 1, nc
-                U2(:,j) = 0.75d0*U(:,j) + 0.25d0*U1(:,j) + 0.25d0*dt/ugrid%vol(j)*res(:,j)
+            call add_viscous(BigU1)
+            call update_solution(BigU1, flux, ugrid, face, fconn, duex)
+            do i = 1, nel
+                BigU2(:,i) = 0.75d0*BigU(:,i) + 0.25d0*BigU1(:,i) + 0.25d0*dt/ugrid%vol(i)*duex(:,i)
             end do
 
-            ! Stage 3: L(U2) -> U^n+1
-            call makeghosts(ugrid, face, fconn, U2, fp%gamma, Ug, fp%M, fp%r0, fp%P0, fp%T0)
+            ! Stage 3: L(BigU2) -> BigU^n+1
+            call makeghosts(ugrid, face, fconn, BigU2, fp%gamma, BigU_ghost, fp%M, fp%r0, fp%P0, fp%T0)
             if (sp%iuem .eq. 0) then
-                call MSW1(U2, fp%gamma, ugrid, face, fconn, F, fp%M, Ug, Ap, Am, sp%eps0)
+                call MSW1(BigU2, fp%gamma, ugrid, face, fconn, flux, fp%M, BigU_ghost, Ap, Am, sp%eps0)
             elseif (sp%iuem .eq. 1) then
-                call MSW1_MUSCL(U2, fp%gamma, ugrid, face, fconn, lsq, F, fp%M, Ug, Ap, Am, sp%lim, sp%iflux, sp%eps0)
+                call MSW1_MUSCL(BigU2, fp%gamma, ugrid, face, fconn, lsq, flux, fp%M, BigU_ghost, Ap, Am, sp%lim, sp%iflux, sp%eps0)
             end if
-            call add_viscous(U2)
-            call update_solution(U2, F, ugrid, face, fconn, res)
-            do j = 1, nc
-                U(:,j) = (1.0d0/3.0d0)*U(:,j) + (2.0d0/3.0d0)*U2(:,j) &
-                        + (2.0d0/3.0d0)*dt/ugrid%vol(j)*res(:,j)
+            call add_viscous(BigU2)
+            call update_solution(BigU2, flux, ugrid, face, fconn, duex)
+            do i = 1, nel
+                BigU(:,i) = (1.0d0/3.0d0)*BigU(:,i) + (2.0d0/3.0d0)*BigU2(:,i) &
+                        + (2.0d0/3.0d0)*dt/ugrid%vol(i)*duex(:,i)
             end do
 
         end if
 
         time = time + dt
 
-        if (sp%probflag == 4) write(ke_unit, '(2ES20.12)') time, total_ke(U)
+        if (sp%probflag == 4) write(ke_unit, '(2ES20.12)') time, total_ke(BigU)
 
-        print '(I8,4E17.8)', i, time, dt, CFL, rho_residual_L2(i)
+        print '(I8,4E17.8)', iter, time, dt, CFL, rho_residual_L2(iter)
 
         ! Write output every nplot iterations
-        if (mod(i, sp%nplot) == 0 .or. i == sp%nstop .or. laststep) then
-            call cons2prim(U, fp%gamma, ugrid, face, r, uvel, vvel, velmag, E, P, c, ho)
-            V(1,:) = r
-            V(2,:) = uvel
-            V(3,:) = vvel
-            V(4,:) = P
+        if (mod(iter, sp%nplot) == 0 .or. iter == sp%nstop .or. laststep) then
+            call cons2prim(BigU, fp%gamma, ugrid, face, r, u, v, velmag, E, p, c, ho)
+            Vprim(1,:) = r
+            Vprim(2,:) = u
+            Vprim(3,:) = v
+            Vprim(4,:) = p
 
-            call tecplot_write_zone(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), V, gp%Nx, gp%Ny, time, i)
-            call tecbin_add_zone(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), V, gp%Nx, gp%Ny, time, i)
-            print *, '  --> Output written at iteration ', i
+            call tecplot_write_zone(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), Vprim, gp%Nx, gp%Ny, time, iter)
+            call tecbin_add_zone(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), Vprim, gp%Nx, gp%Ny, time, iter)
+            print *, '  --> Output written at iteration ', iter
         end if
 
         if (unsteady) then
             if (laststep) then
-                print *, 'Reached t_end =', sp%t_end, ' after ', i, ' steps.'
+                print *, 'Reached t_end =', sp%t_end, ' after ', iter, ' steps.'
                 exit
             end if
         else
-            if (rho_residual_L2(i) < ((1.0d-6)*rho_residual_L2(1))) then
-                print *, 'Converged after ', i, ' iterations.'
+            if (rho_residual_L2(iter) < ((1.0d-6)*rho_residual_L2(1))) then
+                print *, 'Converged after ', iter, ' iterations.'
                 exit
             end if
         end if
@@ -362,20 +363,20 @@ program FVM_Project
     call tecbin_close()
     if (sp%probflag == 4) close(ke_unit)
 
-    ! Final solution (recomputed from the final U, whatever exit path)
-    call cons2prim(U, fp%gamma, ugrid, face, r, uvel, vvel, velmag, E, P, c, ho)
-    V(1,:) = r
-    V(2,:) = uvel
-    V(3,:) = vvel
-    V(4,:) = P
-    call write_tecplot(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), V, gp%Nx, gp%Ny, 'U_final.dat')
-    call write_tecplot_bin(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), V, gp%Nx, gp%Ny, time, 'U_final.plt')
+    ! Final solution (recomputed from the final BigU, whatever exit path)
+    call cons2prim(BigU, fp%gamma, ugrid, face, r, u, v, velmag, E, p, c, ho)
+    Vprim(1,:) = r
+    Vprim(2,:) = u
+    Vprim(3,:) = v
+    Vprim(4,:) = p
+    call write_tecplot(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), Vprim, gp%Nx, gp%Ny, 'U_final.dat')
+    call write_tecplot_bin(ugrid, ugrid%xce(1,:), ugrid%xce(2,:), Vprim, gp%Nx, gp%Ny, time, 'U_final.plt')
 
     ! Sod runs: compare against the exact Riemann solution (in the
     ! rotated tube frame, so rotated and unrotated runs are directly
     ! comparable).
     if (sp%probflag == 0 .and. unsteady) then
-        call compare_sod(ugrid, V, time, gp%rot_angle, fp%xsplit, fp%gamma, &
+        call compare_sod(ugrid, Vprim, time, gp%rot_angle, fp%xsplit, fp%gamma, &
                          fp%rhoL, fp%uL, fp%PL, fp%rhoR, fp%uR, fp%PR, 'sod_profile.dat')
     end if
 
@@ -385,23 +386,23 @@ program FVM_Project
 
 contains
 
-    ! Viscous face fluxes for the state Ucur (ghosts Ug must already be
-    ! current for Ucur). Same face orientation as the inviscid flux, so
-    ! the NS residual is just F <- F - Fv; update_solution needs no
+    ! Viscous face fluxes for the state BigU_cur (ghosts BigU_ghost must already be
+    ! current for BigU_cur). Same face orientation as the inviscid flux, so
+    ! the NS residual is just flux <- flux - flux_v; update_solution needs no
     ! changes and no zone/BC cases.
-    subroutine add_viscous(Ucur)
-        real(8), intent(in) :: Ucur(neq, ugrid%nc)
+    subroutine add_viscous(BigU_cur)
+        real(8), intent(in) :: BigU_cur(ne, ugrid%nel)
         if (sp%ivisc == 0) return
-        call viscFlux(ugrid, face, fconn, lsq, Ucur, Ug, fp%gamma, &
-                      fp%visc_law, fp%mu0, fp%Prandtl, sp%ivisc, Fv)
-        F(:,:) = F(:,:) - Fv(:,:)
+        call viscFlux(ugrid, face, fconn, lsq, BigU_cur, BigU_ghost, fp%gamma, &
+                      fp%visc_law, fp%mu0, fp%Prandtl, sp%ivisc, flux_v)
+        flux(:,:) = flux(:,:) - flux_v(:,:)
     end subroutine add_viscous
 
     ! Total kinetic energy, sum over cells of 0.5*rho*|u|^2*vol
-    function total_ke(Ucur) result(ke)
-        real(8), intent(in) :: Ucur(neq, ugrid%nc)
+    function total_ke(BigU_cur) result(ke)
+        real(8), intent(in) :: BigU_cur(ne, ugrid%nel)
         real(8) :: ke
-        ke = sum(0.5d0 * (Ucur(2,:)**2 + Ucur(3,:)**2) / Ucur(1,:) * ugrid%vol(:))
+        ke = sum(0.5d0 * (BigU_cur(2,:)**2 + BigU_cur(3,:)**2) / BigU_cur(1,:) * ugrid%vol(:))
     end function total_ke
 
 end program FVM_Project
