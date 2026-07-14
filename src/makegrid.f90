@@ -2,6 +2,10 @@ module makegrid
     implicit none
     public :: GridType, square_grid, ramp_grid
 
+    ! Number of conserved equations (2D Euler: rho, rho*u, rho*v, E).
+    ! A 3D extension adds rho*w -> change this to 5, nothing else.
+    integer, parameter, public :: neq = 4
+
     !====================
     ! Derived type for grid data
     !====================

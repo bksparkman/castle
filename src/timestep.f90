@@ -7,7 +7,7 @@ module timestep
 
     subroutine compute_timestep(dx, CFL, gamma, U, dt, ugrid)
         type(UGridType), intent(in) :: ugrid
-        real(8), intent(in)         :: dx, CFL, gamma, U(4,ugrid%nc)
+        real(8), intent(in)         :: dx, CFL, gamma, U(neq,ugrid%nc)
         real(8), intent(out)        :: dt
         real(8)                     :: my_denom
         real(8)                     :: r(ugrid%nc), uvel(ugrid%nc), vvel(ugrid%nc), velmag(ugrid%nc)
@@ -49,8 +49,8 @@ module timestep
         type(UGridType), intent(in) :: ugrid
         type(FaceType), intent(in)  :: face
         type(FaceConn), intent(in)  :: fconn
-        real(8), intent(in)         :: U(4, ugrid%nc), F(4, ugrid%nf)
-        real(8), intent(out)        :: deltaU(4, ugrid%nc)
+        real(8), intent(in)         :: U(neq, ugrid%nc), F(neq, ugrid%nf)
+        real(8), intent(out)        :: deltaU(neq, ugrid%nc)
         integer                     :: i, nc, nf, CL, CR            ! For Looping over faces
 
         nc = ugrid%nc
@@ -83,11 +83,11 @@ module timestep
         type(FaceType),  intent(in) :: face
         type(FaceConn),  intent(in) :: fconn
         type(CellConn),  intent(in) :: cconn
-        real(8), intent(inout)      :: U(4, ugrid%nc), Ug(4, ugrid%nf)
-        real(8), intent(inout)      :: RHS(4, ugrid%nc)
-        real(8), intent(in)         :: M, dt, E_mat(4,4, ugrid%nf)
-        real(8), intent(inout)      :: Ap(4,4, ugrid%nf), Am(4,4, ugrid%nf)
-        real(8), intent(out)        :: deltaU(4, ugrid%nc)
+        real(8), intent(inout)      :: U(neq, ugrid%nc), Ug(neq, ugrid%nf)
+        real(8), intent(inout)      :: RHS(neq, ugrid%nc)
+        real(8), intent(in)         :: M, dt, E_mat(neq,neq, ugrid%nf)
+        real(8), intent(inout)      :: Ap(neq,neq, ugrid%nf), Am(neq,neq, ugrid%nf)
+        real(8), intent(out)        :: deltaU(neq, ugrid%nc)
         real(8), intent(in)         :: gamma
 
         ! ---- locals ----
@@ -97,18 +97,18 @@ module timestep
         integer :: CL, CR, CB, CT
         real(8), allocatable :: dU_old(:,:), dU_new(:,:), F_imp(:,:)
         real(8), allocatable :: C_matrix(:,:,:), Cinv(:,:,:)
-        real(8) :: off_diagonal_terms(4)
+        real(8) :: off_diagonal_terms(neq)
 
         nc = ugrid%nc
         nf = ugrid%nf
 
         ! allocate working arrays
-        allocate(dU_old(4, nc), dU_new(4, nc), F_imp(4, nf))
+        allocate(dU_old(neq, nc), dU_new(neq, nc), F_imp(neq, nf))
 
         ! If your build_coefficient_matrices expects an allocated target, allocate here.
         ! If build_coefficient_matrices itself allocates C_matrix, remove or comment out the allocate below.
-        if (.not. allocated(C_matrix)) allocate(C_matrix(4,4,nc))
-        allocate(Cinv(4,4,nc))
+        if (.not. allocated(C_matrix)) allocate(C_matrix(neq,neq,nc))
+        allocate(Cinv(neq,neq,nc))
 
         ! initialize
         dU_old = 0.0d0
@@ -200,17 +200,17 @@ module timestep
         type(UGridType), intent(in) :: ugrid
         type(FaceType), intent(in)  :: face
         type(CellConn), intent(in)  :: cconn
-        real(8), intent(in)         :: Ap(4,4,ugrid%nf), dt
-        real(8), intent(out)        :: C_matrix(4,4,ugrid%nc)
-        
+        real(8), intent(in)         :: Ap(neq,neq,ugrid%nf), dt
+        real(8), intent(out)        :: C_matrix(neq,neq,ugrid%nc)
+
         integer :: j, k, fL, fR, fT, fB
-        real(8) :: vol, identity(4,4), Sf_val
+        real(8) :: vol, identity(neq,neq), Sf_val
         
         ! E_mat(4,4,ugrid%nf) is indexed from nif+1 to nf
 
         ! Identity matrix
         identity = 0.0d0
-        do k = 1, 4
+        do k = 1, neq
             identity(k,k) = 1.0d0
         end do
         

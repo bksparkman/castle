@@ -12,25 +12,25 @@ contains
         type(UGridType), intent(in) :: ugrid
         type(FaceType), intent(in)  :: face
         type(FaceConn), intent(in)  :: fconn
-        real(8), intent(in)         :: U(4, ugrid%nc)
-        real(8), intent(in)         :: gamma, Ug(4, ugrid%nf)
-        real(8), intent(out)        :: Fv(4, ugrid%nf)
+        real(8), intent(in)         :: U(neq, ugrid%nc)
+        real(8), intent(in)         :: gamma, Ug(neq, ugrid%nf)
+        real(8), intent(out)        :: Fv(neq, ugrid%nf)
 
         integer  :: i, nc, nf, CL, CR, n_interior, n_boundary
         real(8)  :: Prandtl, cp, lambda_v, kappa, mu_face
         real(8)  :: nx, ny, Sf, dn
-        real(8)  :: Mxx(4,4), Mxy(4,4), Myx(4,4), Myy(4,4), Mdash(4,4)
+        real(8)  :: Mxx(neq,neq), Mxy(neq,neq), Myx(neq,neq), Myy(neq,neq), Mdash(neq,neq)
         real(8)  :: u_face, v_face, T_face
-        real(8)  :: Ucl(4), Ucr(4)
+        real(8)  :: Ucl(neq), Ucr(neq)
         real(8)  :: rL, uL, vL, velmagL, EL, PL, TL
         real(8)  :: rR, uR, vR, velmagR, ER, PR, TR
-        real(8)  :: W_L(4), W_R(4), dW_dn(4)
+        real(8)  :: W_L(neq), W_R(neq), dW_dn(neq)
         real(8)  :: xloc(ugrid%nc), yloc(ugrid%nc), gxc(2)
         real(8), parameter :: R_gas = 287.0d0
         
         ! Diagnostic variables
         real(8) :: max_Fv_mass, max_Fv_xmom, max_Fv_ymom, max_Fv_energy
-        real(8) :: max_dW(4), max_mu, min_mu, max_dn, min_dn
+        real(8) :: max_dW(neq), max_mu, min_mu, max_dn, min_dn
         integer :: debug_face
         logical, save :: first_call = .true.   ! persist between calls
 
@@ -254,7 +254,7 @@ contains
             dW_dn(:) = (W_R(:) - W_L(:)) / dn
 
             ! Track max gradients
-            do k = 1, 4
+            do k = 1, neq
                 max_dW(k) = max(max_dW(k), abs(dW_dn(k)))
             end do
 

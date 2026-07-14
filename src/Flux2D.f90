@@ -10,10 +10,10 @@ module TwoD_SS
         type(UGridType), intent(in) :: ugrid
         type(FaceType), intent(in)  :: face
         type(FaceConn), intent(in)  :: fconn
-        real(8), intent(in)         :: U(4, ugrid%nc), gamma, M
-        real(8), intent(out)        :: Ug(4, ugrid%nf)
+        real(8), intent(in)         :: U(neq, ugrid%nc), gamma, M
+        real(8), intent(out)        :: Ug(neq, ugrid%nf)
         integer                     :: i, nif, nf, ng, CL, CR
-        real(8)                     :: nx, ny, Ucl(4), r, uvel, vvel, E, P, c, un, uR, vR, u_in
+        real(8)                     :: nx, ny, Ucl(neq), r, uvel, vvel, E, P, c, un, uR, vR, u_in
         real(8)                     :: r0, P0, T0
 
         nf  = ugrid%nf
@@ -72,8 +72,8 @@ module TwoD_SS
         type(FaceType), intent(in)  :: face
         type(FaceConn), intent(in)  :: fconn
         type(CellConn), intent(in)  :: cconn
-        ! E_mat stores one 4x4 matrix per boundary face, indexed from nif+1 to nf
-        real(8), intent(inout)      :: E_mat(4, 4, (ugrid%nif+1):ugrid%nf)
+        ! E_mat stores one neq x neq matrix per boundary face, indexed from nif+1 to nf
+        real(8), intent(inout)      :: E_mat(neq, neq, (ugrid%nif+1):ugrid%nf)
         integer                     :: i, nif, nf, nc, CL, CR, CLL, CRR
         integer                     :: fL, fR, fB, fT, fLL, fRR, fBB, fTT
         integer                     :: j
@@ -104,7 +104,7 @@ module TwoD_SS
             elseif (face%ftype(i) == 3) then
                 ! Outlet BCs: zero gradient -- set local matrix to identity
                 E_mat(:,:,i) = 0.0d0
-                do j = 1, 4
+                do j = 1, neq
                     E_mat(j,j,i) = 1.0d0
                 end do
             end if
@@ -163,16 +163,16 @@ module TwoD_SS
         type(UGridType), intent(in) :: ugrid
         type(FaceType), intent(in)  :: face
         type(FaceConn), intent(in)  :: fconn
-        real(8), intent(inout)      :: U(4, ugrid%nc)
-        real(8), intent(in)         :: gamma, M, Ug(4, ugrid%nf)
-        real(8), intent(out)        :: F(4, ugrid%nf), Ap(4,4,ugrid%nf), Am(4,4,ugrid%nf)
+        real(8), intent(inout)      :: U(neq, ugrid%nc)
+        real(8), intent(in)         :: gamma, M, Ug(neq, ugrid%nf)
+        real(8), intent(out)        :: F(neq, ugrid%nf), Ap(neq,neq,ugrid%nf), Am(neq,neq,ugrid%nf)
 
-        real(8) ::  Ubl(4, ugrid%nf), Ubr(4,ugrid%nf), r(ugrid%nc), uvel(ugrid%nc), vvel(ugrid%nc), velmag(ugrid%nc)
+        real(8) ::  Ubl(neq, ugrid%nf), Ubr(neq,ugrid%nf), r(ugrid%nc), uvel(ugrid%nc), vvel(ugrid%nc), velmag(ugrid%nc)
         real(8) ::  E(ugrid%nc), P(ugrid%nc), c(ugrid%nc), ho(ugrid%nc), pgrad(ugrid%nf)
         real(8), allocatable :: wt(:)
 
         ! Important for matrix construction
-        real(8) :: lam, lp, lm, lt, lh, eps, unL, unR, nx, ny, Ucl(4), Ucr(4)
+        real(8) :: lam, lp, lm, lt, lh, eps, unL, unR, nx, ny, Ucl(neq), Ucr(neq)
         real(8) :: rL, uvelL, vvelL, velmagL, EL, PL, c_soundL, hoL
         real(8) :: rR, uvelR, vvelR, velmagR, ER, PR, c_soundR, hoR
 
@@ -328,20 +328,20 @@ module TwoD_SS
         type(FaceType), intent(in)  :: face
         type(FaceConn), intent(in)  :: fconn
         type(FaceNeighbors), intent(in) :: fneigh
-        real(8), intent(inout)      :: U(4, ugrid%nc)
-        real(8), intent(in)         :: gamma, M, Ug(4, ugrid%nf)
-        real(8), intent(out)        :: F(4, ugrid%nf), Ap(4,4,ugrid%nf), Am(4,4,ugrid%nf)
+        real(8), intent(inout)      :: U(neq, ugrid%nc)
+        real(8), intent(in)         :: gamma, M, Ug(neq, ugrid%nf)
+        real(8), intent(out)        :: F(neq, ugrid%nf), Ap(neq,neq,ugrid%nf), Am(neq,neq,ugrid%nf)
         integer, intent(in)         :: limiter_type, muscl_order
-        
+
         real(8), allocatable :: UL(:,:), UR(:,:)
-        real(8) :: W_L(4), W_R(4) ! Primitives for Jacobian
+        real(8) :: W_L(neq), W_R(neq) ! Primitives for Jacobian
         real(8) :: eps, lam, lp, lm, lt, lh, nx, ny, unL, unR
         integer :: i, nf
 
         nf = ugrid%nf
         eps = .30d0
         
-        allocate(UL(4, nf), UR(4, nf))
+        allocate(UL(neq, nf), UR(neq, nf))
         
         ! 1. Perform MUSCL reconstruction 
         !    (Returns Conserved UL, UR, but uses Primitives internally)
@@ -434,10 +434,10 @@ module TwoD_SS
         implicit none
         real(8), intent(in)  :: lam, lh, lt, uvel, vvel, c, ho, gamma
         real(8), intent(in)  :: nx, ny          ! FACE NORMALS, NOT NUMBERS OF CELLS
-        real(8), intent(out) :: A(4,4)
+        real(8), intent(out) :: A(neq,neq)
         real(8) :: un
-        real(8) :: term1l(4,1), term1r(1,4)
-        real(8) :: term2l(4,1), term2r(1,4), id(4,4)
+        real(8) :: term1l(neq,1), term1r(1,neq)
+        real(8) :: term2l(neq,1), term2r(1,neq), id(neq,neq)
         integer :: i
 
         ! MAKE SURE NX AND NY CALLED HERE REFER TO FACE NORMALS
@@ -471,7 +471,7 @@ module TwoD_SS
         term2r(1,4) = 0.0d0
 
         id = 0.0d0
-        do i = 1,4
+        do i = 1,neq
             id(i,i) = 1.0d0
         end do
 
@@ -483,7 +483,7 @@ module TwoD_SS
         implicit none
         type(UGridType), intent(in) :: ugrid
         type(FaceType), intent(in)  :: face
-        real(8), intent(in)  :: U(4,ugrid%nc), gamma
+        real(8), intent(in)  :: U(neq,ugrid%nc), gamma
         real(8), intent(out) :: r(ugrid%nc), uvel(ugrid%nc), vvel(ugrid%nc), velmag(ugrid%nc), E(ugrid%nc), P(ugrid%nc), c(ugrid%nc), ho(ugrid%nc)
         integer :: i, nc
 
@@ -507,8 +507,8 @@ module TwoD_SS
     ! Reconstructed from the array version cons2prim above (same EOS/formulas).
     subroutine cons_to_prim_single(U, gamma, W)
         implicit none
-        real(8), intent(in)  :: U(4), gamma
-        real(8), intent(out) :: W(4)
+        real(8), intent(in)  :: U(neq), gamma
+        real(8), intent(out) :: W(neq)
         real(8) :: r, uvel, vvel, E, velmag2
 
         r    = U(1)
