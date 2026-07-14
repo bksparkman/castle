@@ -1,0 +1,22 @@
+! M2.5 ramp, implicit DPLR line relaxation (Wright et al. Eq. 3-4).
+! CFL ramps geometrically from 1 to 100.
+&grid_nml
+  gridflag = 2
+  Nx = 101, Ny = 51
+  Lx = 1.0, Ly = 0.25
+  rampangle = 15.0
+/
+&solver_nml
+  probflag = 1
+  tflag = 2, imeth = 2, kmax_imp = 4
+  iuem = 0
+  nstop = 5000, nplot = 2000
+  CFL = 1.0, CFL_max = 100.0, CFL_growth = 1.1
+  t_end = -1.0
+/
+&flow_nml
+  M = 2.5
+  gamma = 1.4
+  r0 = 0.1
+  P0 = 1.0e5
+/

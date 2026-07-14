@@ -72,8 +72,12 @@ module TwoD_SS
         type(FaceType), intent(in)  :: face
         type(FaceConn), intent(in)  :: fconn
         type(CellConn), intent(in)  :: cconn
-        ! E_mat stores one neq x neq matrix per boundary face, indexed from nif+1 to nf
-        real(8), intent(inout)      :: E_mat(neq, neq, (ugrid%nif+1):ugrid%nf)
+        ! E_mat stores one neq x neq matrix per face; only boundary faces
+        ! (nif+1..nf) are filled. NOTE: the dummy must span the full face
+        ! range -- an explicit-shape dummy declared (nif+1:nf) silently
+        ! re-maps onto the FIRST nf-nif slabs of the actual argument, so
+        ! the boundary matrices would land on interior-face slots.
+        real(8), intent(inout)      :: E_mat(neq, neq, ugrid%nf)
         integer                     :: i, nif, nf, nc, CL, CR, CLL, CRR
         integer                     :: fL, fR, fB, fT, fLL, fRR, fBB, fTT
         integer                     :: j
@@ -180,8 +184,17 @@ module TwoD_SS
         real(8) :: rg, uvelg, vvelg, velmagg, Eg, Pg, cg, hog
         ! Integers
         integer :: i, nc, nf, CL, CR
-        
-        eps = 0.3d0
+        real(8) :: eps0
+
+        ! Eigenvalue limiter (chapter Eq. 32): lam' = (lam +- sqrt(lam^2+eps^2))/2
+        ! with eps = eps0 * a, a the LOCAL speed of sound and eps0 ~ 0.1-0.3.
+        ! eps must scale with a: it keeps the u' eigenvalue (entropy/vorticity
+        ! convection) away from zero in stagnation regions, where an unlimited
+        ! split flux has no dissipation on those modes and the solution can go
+        ! aphysical (this capped the implicit cylinder run near CFL ~ 80).
+        ! NOTE for the viscous stage: this limiting must NOT be applied inside
+        ! boundary layers (it drives an artificial flux across them).
+        eps0 = 0.3d0
 
         nc = ugrid%nc
         nf = ugrid%nf
@@ -260,6 +273,7 @@ module TwoD_SS
             ! ===============================
             !   Compute eigenvalues (+ branch)
             ! ===============================
+            eps = eps0 * c_soundL
             lam = 0.5d0 * (unL        + sqrt(unL**2        + eps**2))
             lp  = 0.5d0 * (unL + c_soundL + sqrt((unL+c_soundL)**2 + eps**2))
             lm  = 0.5d0 * (unL - c_soundL + sqrt((unL-c_soundL)**2 + eps**2))
@@ -294,6 +308,7 @@ module TwoD_SS
             ! ===============================
             !   Compute eigenvalues (− branch)
             ! ===============================
+            eps = eps0 * c_soundR
             lam = 0.5d0 * (unR            - sqrt(unR**2         + eps**2))
             lp  = 0.5d0 * (unR + c_soundR - sqrt((unR+c_soundR)**2 + eps**2))
             lm  = 0.5d0 * (unR - c_soundR - sqrt((unR-c_soundR)**2 + eps**2))
@@ -309,11 +324,20 @@ module TwoD_SS
                 F(2,i) = PL*nx*Face%Sf(i)
                 F(3,i) = PL*ny*Face%Sf(i)
                 F(4,i) = PL * (uvelL*nx + vvelL*ny) * Face%Sf(i)  ! = P*un, should be ~0 at slip wall
+
+                ! Keep the stored Jacobians consistent with the flux the
+                ! wall face actually uses: Ap <- d(F_wall)/dU of the same
+                ! blended left state, Am <- 0. The implicit diagonal then
+                ! linearizes the true RHS (D += Sf*(Ap + Am*E) reduces to
+                ! Sf*Ap_wall), which matters once V/dt no longer dominates
+                ! at high CFL.
+                call wall_flux_jacobian(rL, uvelL, vvelL, PL, unL, nx, ny, gamma, Ap(:,:,i))
+                Am(:,:,i) = 0.0d0
             end if
             ! !write(99, *) 'Face ', i, ': F=', F(:,i), 'ftype =', face%ftype(i), 'zone', face%zn(i)
             ! write(99, *) 'Face ', i, 'Magnitude of Unit Normal =', sqrt(nx**2 + ny**2), nx, ny
             ! !write(99, *) 'Face ', i, ': ftype =', face%ftype(i), 'zone', face%zn(i)
-            
+
         end do
         !close(99)
 
@@ -339,7 +363,7 @@ module TwoD_SS
         integer :: i, nf
 
         nf = ugrid%nf
-        eps = .30d0
+        eps = .30d0     ! relative limiter eps0; helpers scale it by the local sound speed
         
         allocate(UL(neq, nf), UR(neq, nf))
         
@@ -400,6 +424,12 @@ module TwoD_SS
                 F(2,i) = W_L(4) * nx * face%Sf(i)
                 F(3,i) = W_L(4) * ny * face%Sf(i)
                 F(4,i) = W_L(4) * (W_L(2)*nx + W_L(3)*ny) * face%Sf(i)  ! = P*un, should be ~0 at slip wall
+
+                ! Same LHS/RHS consistency as in MSW1: store the exact
+                ! Jacobian of this pressure flux, not the SW split one.
+                call wall_flux_jacobian(W_L(1), W_L(2), W_L(3), W_L(4), &
+                                        W_L(2)*nx + W_L(3)*ny, nx, ny, gamma, Ap(:,:,i))
+                Am(:,:,i) = 0.0d0
             end if
         end do
         
@@ -407,28 +437,60 @@ module TwoD_SS
         
     end subroutine MSW1_MUSCL
 
-    ! Helper for eigenvalues to keep code clean
-    subroutine compute_eigenvalues(un, P, rho, gamma, eps, lam, lp, lm)
-        real(8), intent(in) :: un, P, rho, gamma, eps
+    ! Helper for eigenvalues to keep code clean.
+    ! eps0 is the RELATIVE eigenvalue limiter (chapter Eq. 32): the actual
+    ! limiter is eps = eps0 * a with a the local speed of sound.
+    subroutine compute_eigenvalues(un, P, rho, gamma, eps0, lam, lp, lm)
+        real(8), intent(in) :: un, P, rho, gamma, eps0
         real(8), intent(out) :: lam, lp, lm
-        real(8) :: c
+        real(8) :: c, eps
         c = sqrt(gamma * P / rho)
+        eps = eps0 * c
         ! Positive Split (Steger-Warming)
         lam = 0.5d0 * (un + sqrt(un**2 + eps**2))
         lp  = 0.5d0 * (un + c + sqrt((un+c)**2 + eps**2))
         lm  = 0.5d0 * (un - c + sqrt((un-c)**2 + eps**2))
     end subroutine
 
-    subroutine compute_eigenvalues_neg(un, P, rho, gamma, eps, lam, lp, lm)
-        real(8), intent(in) :: un, P, rho, gamma, eps
+    subroutine compute_eigenvalues_neg(un, P, rho, gamma, eps0, lam, lp, lm)
+        real(8), intent(in) :: un, P, rho, gamma, eps0
         real(8), intent(out) :: lam, lp, lm
-        real(8) :: c
+        real(8) :: c, eps
         c = sqrt(gamma * P / rho)
+        eps = eps0 * c
         ! Negative Split
         lam = 0.5d0 * (un - sqrt(un**2 + eps**2))
         lp  = 0.5d0 * (un + c - sqrt((un+c)**2 + eps**2))
         lm  = 0.5d0 * (un - c - sqrt((un-c)**2 + eps**2))
     end subroutine
+
+    ! Exact Jacobian of the inviscid slip-wall flux
+    !   F_wall = (0, P nx, P ny, P un)
+    ! with respect to the conserved state (rho, rho u, rho v, E):
+    !   dP/dU  = (gamma-1) * (|u|^2/2, -u, -v, 1)
+    !   dun/dU = (-un/rho, nx/rho, ny/rho, 0)
+    ! (per unit face area; the caller's diagonal assembly multiplies by Sf)
+    subroutine wall_flux_jacobian(r, uvel, vvel, P, un, nx, ny, gamma, A)
+        implicit none
+        real(8), intent(in)  :: r, uvel, vvel, P, un, nx, ny, gamma
+        real(8), intent(out) :: A(neq,neq)
+        real(8) :: dPdU(neq), dundU(neq)
+
+        dPdU(1) = (gamma - 1.0d0) * 0.5d0 * (uvel*uvel + vvel*vvel)
+        dPdU(2) = -(gamma - 1.0d0) * uvel
+        dPdU(3) = -(gamma - 1.0d0) * vvel
+        dPdU(4) =  (gamma - 1.0d0)
+
+        dundU(1) = -un / r
+        dundU(2) =  nx / r
+        dundU(3) =  ny / r
+        dundU(4) =  0.0d0
+
+        A(1,:) = 0.0d0
+        A(2,:) = nx * dPdU(:)
+        A(3,:) = ny * dPdU(:)
+        A(4,:) = un * dPdU(:) + P * dundU(:)
+    end subroutine wall_flux_jacobian
 
     subroutine SWJacobians(lam, lh, lt, uvel, vvel, c, ho, gamma, A, nx, ny)
         implicit none

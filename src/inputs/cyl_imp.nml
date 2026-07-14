@@ -1,0 +1,22 @@
+! M5 cylinder bow shock, implicit DPLR line relaxation.
+! CFL ramps geometrically from 1 to 100.
+&grid_nml
+  gridflag = 3
+  Nx = 101, Ny = 51
+  Rcyl = 0.1, Rox = 0.25, Roy = 0.4
+  theta_cyl = 175.0
+/
+&solver_nml
+  probflag = 2
+  tflag = 2, imeth = 2, kmax_imp = 8
+  iuem = 0
+  nstop = 5000, nplot = 2000
+  CFL = 1.0, CFL_max = 100.0, CFL_growth = 1.1, CFL_ser = 0.25
+  t_end = -1.0
+/
+&flow_nml
+  M = 5.0
+  gamma = 1.4
+  r0 = 0.1
+  P0 = 1.0e5
+/

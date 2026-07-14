@@ -87,230 +87,334 @@ module timestep
             ! end do
     end subroutine
 
-    subroutine implicit_timestep(ugrid, face, fconn, cconn, U, Ug, M, dt, Ap, Am, deltaU, RHS, gamma, E_mat)
-        implicit none
+    !================================================================
+    ! Implicit time integration (inviscid), rebuilt from
+    !   Wright, Candler & Bose, AIAA J. 36(9) 1998 (DPLR paper), and
+    !   Candler, Subbareddy & Nompelis, hypersonic-CFD chapter, Sec. IV.
+    !
+    ! Starting equation (chapter Eq. 51, no source term, times V):
+    !
+    !   (V/dt) dU_c + sum_{faces f of c} s_cf * Sf * (A+_f dU_CL + A-_f dU_CR)
+    !       = res_c
+    !
+    ! where s_cf = +1 if c = CL(f), -1 if c = CR(f) (every face normal
+    ! points CL -> CR), res_c is the accumulated explicit flux residual
+    ! from update_solution (so U^explicit = U + dt/V * res), and A+/A-
+    ! are the MSW1 split-flux Jacobians already computed per face.
+    !
+    ! Per-cell diagonal block (paper Eq. 1 grouped by cell):
+    !   D_c = (V/dt) I + sum_{c=CL} Sf A+_f - sum_{c=CR} Sf A-_f
+    ! Boundary faces (c is always CL there): the ghost update is tied
+    ! to the interior cell, dU_ghost = E_f dU_c, so the whole face folds
+    ! into the diagonal:  D_c += Sf (A+_f + A-_f E_f).
+    ! Off-diagonal coupling through interior face f:
+    !   row CL, neighbor CR:  + Sf A-_f
+    !   row CR, neighbor CL:  - Sf A+_f
+    !================================================================
 
-        ! ---- arguments ----
+    ! D_c for every cell, assembled with a face loop (dimension-agnostic).
+    subroutine build_implicit_diag(ugrid, face, fconn, Ap, Am, E_mat, dt, D)
+        type(UGridType), intent(in) :: ugrid
+        type(FaceType),  intent(in) :: face
+        type(FaceConn),  intent(in) :: fconn
+        real(8), intent(in)         :: Ap(neq,neq,ugrid%nf), Am(neq,neq,ugrid%nf)
+        real(8), intent(in)         :: E_mat(neq,neq,ugrid%nf), dt
+        real(8), intent(out)        :: D(neq,neq,ugrid%nc)
+        integer :: c, f, k, CL, CR
+        real(8) :: Sfv
+
+        D(:,:,:) = 0.0d0
+        do c = 1, ugrid%nc
+            do k = 1, neq
+                D(k,k,c) = ugrid%vol(c) / dt
+            end do
+        end do
+
+        do f = 1, ugrid%nf
+            CL  = fconn%CL(f)
+            CR  = fconn%CR(f)
+            Sfv = face%Sf(f)
+            if (face%ftype(f) == 0) then
+                D(:,:,CL) = D(:,:,CL) + Sfv * Ap(:,:,f)
+                D(:,:,CR) = D(:,:,CR) - Sfv * Am(:,:,f)
+            else
+                D(:,:,CL) = D(:,:,CL) + Sfv * (Ap(:,:,f) + matmul(Am(:,:,f), E_mat(:,:,f)))
+            end if
+        end do
+    end subroutine build_implicit_diag
+
+    !----------------------------------------------------------------
+    ! Full-matrix DP-LUR point relaxation (paper Eq. 2, with the exact
+    ! split Jacobians on the diagonal instead of the Yoon-Jameson
+    ! spectral-radius approximation, since Ap/Am are already stored):
+    !   dU(0) = D^-1 res
+    !   dU(k) = D^-1 (res - Offdiag * dU(k-1)),  k = 1..kmax
+    ! Pure face loops: no structured indices needed.
+    !----------------------------------------------------------------
+    subroutine dplur_point(ugrid, face, fconn, Ap, Am, E_mat, dt, kmax, res, deltaU)
+        type(UGridType), intent(in) :: ugrid
+        type(FaceType),  intent(in) :: face
+        type(FaceConn),  intent(in) :: fconn
+        real(8), intent(in)         :: Ap(neq,neq,ugrid%nf), Am(neq,neq,ugrid%nf)
+        real(8), intent(in)         :: E_mat(neq,neq,ugrid%nf), dt
+        integer, intent(in)         :: kmax
+        real(8), intent(in)         :: res(neq, ugrid%nc)
+        real(8), intent(out)        :: deltaU(neq, ugrid%nc)
+
+        real(8), allocatable :: D(:,:,:), Dinv(:,:,:), dU_old(:,:), rhs(:,:)
+        integer :: c, f, k, CL, CR, ok
+        real(8) :: Sfv
+
+        allocate(D(neq,neq,ugrid%nc), Dinv(neq,neq,ugrid%nc))
+        allocate(dU_old(neq,ugrid%nc), rhs(neq,ugrid%nc))
+
+        call build_implicit_diag(ugrid, face, fconn, Ap, Am, E_mat, dt, D)
+        do c = 1, ugrid%nc
+            call invert_block(D(:,:,c), Dinv(:,:,c), ok)
+            if (ok /= 0) then
+                print *, 'ERROR: singular implicit diagonal block, cell', c
+                stop 1
+            end if
+        end do
+
+        ! k = 0: ignore all off-diagonal coupling
+        do c = 1, ugrid%nc
+            deltaU(:,c) = matmul(Dinv(:,:,c), res(:,c))
+        end do
+
+        do k = 1, kmax
+            dU_old(:,:) = deltaU(:,:)
+            rhs(:,:) = res(:,:)
+            do f = 1, ugrid%nf
+                if (face%ftype(f) /= 0) cycle     ! boundary faces are folded into D
+                CL  = fconn%CL(f)
+                CR  = fconn%CR(f)
+                Sfv = face%Sf(f)
+                rhs(:,CL) = rhs(:,CL) - Sfv * matmul(Am(:,:,f), dU_old(:,CR))
+                rhs(:,CR) = rhs(:,CR) + Sfv * matmul(Ap(:,:,f), dU_old(:,CL))
+            end do
+            do c = 1, ugrid%nc
+                deltaU(:,c) = matmul(Dinv(:,:,c), rhs(:,c))
+            end do
+        end do
+
+        deallocate(D, Dinv, dU_old, rhs)
+    end subroutine dplur_point
+
+    !----------------------------------------------------------------
+    ! DPLR line relaxation (paper Eq. 3-4 / chapter Eq. 52).
+    ! The j-direction (body-normal: wall is the j=1 boundary on the
+    ! ramp, cylinder and plate grids) couplings stay on the left-hand
+    ! side, giving one block-tridiagonal system per i-line; the
+    ! i-direction couplings are lagged by one relaxation step:
+    !   k = 0:      T dU(0) = res                     (no i-coupling)
+    !   k = 1..kmax: T dU(k) = res - Offdiag_i dU(k-1)
+    ! Lines come from each cell's stored logical (ic,jc) index -- no
+    ! unstructured neighbor search.
+    !----------------------------------------------------------------
+    subroutine dplr_lines(ugrid, face, fconn, cconn, Ap, Am, E_mat, dt, kmax, res, deltaU)
         type(UGridType), intent(in) :: ugrid
         type(FaceType),  intent(in) :: face
         type(FaceConn),  intent(in) :: fconn
         type(CellConn),  intent(in) :: cconn
-        real(8), intent(inout)      :: U(neq, ugrid%nc), Ug(neq, ugrid%nf)
-        real(8), intent(inout)      :: RHS(neq, ugrid%nc)
-        real(8), intent(in)         :: M, dt, E_mat(neq,neq, ugrid%nf)
-        real(8), intent(inout)      :: Ap(neq,neq, ugrid%nf), Am(neq,neq, ugrid%nf)
+        real(8), intent(in)         :: Ap(neq,neq,ugrid%nf), Am(neq,neq,ugrid%nf)
+        real(8), intent(in)         :: E_mat(neq,neq,ugrid%nf), dt
+        integer, intent(in)         :: kmax
+        real(8), intent(in)         :: res(neq, ugrid%nc)
         real(8), intent(out)        :: deltaU(neq, ugrid%nc)
-        real(8), intent(in)         :: gamma
 
-        ! ---- locals ----
-        integer :: i, nc, nf, info
-        integer :: k, kmax
-        integer :: fL, fR, fT, fB
-        integer :: CL, CR, CB, CT
-        real(8), allocatable :: dU_old(:,:), dU_new(:,:), F_imp(:,:)
-        real(8), allocatable :: C_matrix(:,:,:), Cinv(:,:,:)
-        real(8) :: off_diagonal_terms(neq)
+        real(8), allocatable :: D(:,:,:), suba(:,:,:), supa(:,:,:)
+        real(8), allocatable :: rhs(:,:), dU_old(:,:)
+        real(8), allocatable :: al(:,:,:), bl(:,:,:), cl(:,:,:), rl(:,:), xl(:,:)
+        integer, allocatable :: cell_at(:,:)
+        integer :: nlin, npt, c, f, k, il, j, nbr
+        real(8) :: Sfv
 
-        nc = ugrid%nc
-        nf = ugrid%nf
+        nlin = maxval(ugrid%ic)
+        npt  = maxval(ugrid%jc)
 
-        ! allocate working arrays
-        allocate(dU_old(neq, nc), dU_new(neq, nc), F_imp(neq, nf))
-
-        ! If your build_coefficient_matrices expects an allocated target, allocate here.
-        ! If build_coefficient_matrices itself allocates C_matrix, remove or comment out the allocate below.
-        if (.not. allocated(C_matrix)) allocate(C_matrix(neq,neq,nc))
-        allocate(Cinv(neq,neq,nc))
-
-        ! initialize
-        dU_old = 0.0d0
-        dU_new = 0.0d0
-        F_imp   = 0.0d0
-        C_matrix = 0.0d0
-        Cinv     = 0.0d0
-
-        kmax = 3
-
-        ! build coefficient matrices (this routine should fill C_matrix(:,:,i))
-        call build_coefficient_matrices(ugrid, face, cconn, Ap, dt, C_matrix)
-        ! If build_coefficient_matrices returns inverses already in C_matrix then good.
-        ! If it returns raw diagonal blocks, you may need to invert them here (use small 4x4 solver).
-
-        do k = 1, kmax
-
-            ! perform one relaxation sweep (block Jacobi-like update using dU_old)
-            do i = 1, nc
-                fL = cconn%faceL(i)
-                fR = cconn%faceR(i)
-                fB = cconn%faceB(i)
-                fT = cconn%faceT(i)
-
-                CL = cconn%CL(i)
-                CR = cconn%CR(i)
-                CB = cconn%CB(i)
-                CT = cconn%CT(i)
-
-                ! zero the off-diagonal contribution
-                off_diagonal_terms = 0.0d0
-
-                ! Add neighbor contributions safely: check that face and neighbor indices are > 0
-                if (fR > 0 .and. CR > 0 .and. face%ftype(fR) .eq. 0) then
-                    off_diagonal_terms = off_diagonal_terms + face%Sf(fR) * matmul( Am(:,:,fR), dU_old(:,CR) )
-                elseif (fR > 0 .and. CR > 0 .and. face%ftype(fR) .ne. 0) then
-                    off_diagonal_terms = off_diagonal_terms + face%Sf(fR) * matmul(Am(:,:,fR), matmul(E_mat(:,:,fR), dU_old(:,i)))
-                end if
-            
-                if (fL > 0 .and. CL > 0 .and. face%ftype(fL) .eq. 0) then
-                    off_diagonal_terms = off_diagonal_terms + face%Sf(fL) * matmul( Am(:,:,fL), dU_old(:,CL) )
-                elseif (fL > 0 .and. CL > 0 .and. face%ftype(fL) .ne. 0) then
-                    off_diagonal_terms = off_diagonal_terms + face%Sf(fL) * matmul(Am(:,:,fL), matmul(E_mat(:,:,fL), dU_old(:,i)))
-                end if
-
-                if (fT > 0 .and. CT > 0 .and. face%ftype(fT) .eq. 0) then
-                    off_diagonal_terms = off_diagonal_terms + face%Sf(fT) * matmul( Am(:,:,fT), dU_old(:,CT) )
-                elseif (fT > 0 .and. CT > 0 .and. face%ftype(fT) .ne. 0) then
-                    off_diagonal_terms = off_diagonal_terms + face%Sf(fT) * matmul(Am(:,:,fT), matmul(E_mat(:,:,fT), dU_old(:,i)))
-                end if
-
-                if (fB > 0 .and. CB > 0 .and. face%ftype(fB) .eq. 0) then
-                    off_diagonal_terms = off_diagonal_terms + face%Sf(fB) * matmul( Am(:,:,fB), dU_old(:,CB) )
-                elseif (fB > 0 .and. CB > 0 .and. face%ftype(fB) .ne. 0) then
-                    off_diagonal_terms = off_diagonal_terms + face%Sf(fB) * matmul(Am(:,:,fB), matmul(E_mat(:,:,fB), dU_old(:,i)))
-                end if
-
-                ! Apply coefficient matrix for this cell: C_matrix(:,:,i) must be 4x4
-                call invert4x4_algebraic( C_matrix(:,:,i), Cinv(:,:,i), info )
-                ! Note: ensure build_coefficient_matrices produced C_matrix(:,:,i) suitable for immediate matmul
-                dU_new(:,i) = matmul( Cinv(:,:,i), (RHS(:,i) + off_diagonal_terms) )
-
-            end do
-
-            ! update iteration state
-            dU_old = dU_new
-
+        ! Map logical (j, i) -> unstructured cell index
+        allocate(cell_at(npt, nlin))
+        cell_at(:,:) = -1
+        do c = 1, ugrid%nc
+            cell_at(ugrid%jc(c), ugrid%ic(c)) = c
         end do
-
-        ! final result
-        deltaU = dU_new
-
-        ! deallocate local temporaries (optional)
-        if (allocated(dU_old)) deallocate(dU_old)
-        if (allocated(dU_new)) deallocate(dU_new)
-        if (allocated(F_imp))  deallocate(F_imp)
-        ! do NOT deallocate C_matrix here if you expect it to persist back to caller;
-        ! only deallocate if you allocated it locally and do not need it after this subroutine.
-
-    end subroutine implicit_timestep
-
-
-    subroutine build_coefficient_matrices(ugrid, face, cconn, Ap, dt, C_matrix)
-        ! Build diagonal coefficient matrix C for each cell
-        ! C = (V/dt)*I + sum of A+ contributions from all faces
-        use makegrid
-        implicit none
-        
-        type(UGridType), intent(in) :: ugrid
-        type(FaceType), intent(in)  :: face
-        type(CellConn), intent(in)  :: cconn
-        real(8), intent(in)         :: Ap(neq,neq,ugrid%nf), dt
-        real(8), intent(out)        :: C_matrix(neq,neq,ugrid%nc)
-
-        integer :: j, k, fL, fR, fT, fB
-        real(8) :: vol, identity(neq,neq), Sf_val
-        
-        ! E_mat(4,4,ugrid%nf) is indexed from nif+1 to nf
-
-        ! Identity matrix
-        identity = 0.0d0
-        do k = 1, neq
-            identity(k,k) = 1.0d0
-        end do
-        
-        ! Loop over all cells
-        do j = 1, ugrid%nc
-            vol = ugrid%vol(j)
-            
-            ! Start with time-stepping term: (V/dt)*I
-            C_matrix(:,:,j) = (vol / dt) * identity
-            
-            ! Add A+ contributions from all faces
-            fL = cconn%faceL(j)
-            fR = cconn%faceR(j)
-            fB = cconn%faceB(j)
-            fT = cconn%faceT(j)
-            
-            Sf_val = face%Sf(fL)            
-            C_matrix(:,:,j) = C_matrix(:,:,j) + Ap(:,:,fL) * Sf_val
-            
-            Sf_val = face%Sf(fR)
-            C_matrix(:,:,j) = C_matrix(:,:,j) + Ap(:,:,fR) * Sf_val
-            
-            Sf_val = face%Sf(fB)
-            C_matrix(:,:,j) = C_matrix(:,:,j) + Ap(:,:,fB) * Sf_val
-            
-            Sf_val = face%Sf(fT)
-            C_matrix(:,:,j) = C_matrix(:,:,j) + Ap(:,:,fT) * Sf_val
-            
-        end do
-        
-    end subroutine build_coefficient_matrices
-
-    subroutine invert4x4_algebraic(A, Ainv, info)
-        implicit none
-        real(8), intent(in)  :: A(4,4)
-        real(8), intent(out) :: Ainv(4,4)
-        integer, intent(out) :: info
-        real(8) :: det
-        real(8) :: m11,m12,m13,m14,m21,m22,m23,m24
-        real(8) :: m31,m32,m33,m34,m41,m42,m43,m44
-
-        info = 0
-
-        ! assign elements for convenience
-        m11 = A(1,1); m12 = A(1,2); m13 = A(1,3); m14 = A(1,4)
-        m21 = A(2,1); m22 = A(2,2); m23 = A(2,3); m24 = A(2,4)
-        m31 = A(3,1); m32 = A(3,2); m33 = A(3,3); m34 = A(3,4)
-        m41 = A(4,1); m42 = A(4,2); m43 = A(4,3); m44 = A(4,4)
-
-        ! compute determinant
-        det = m11*m22*m33*m44 + m11*m23*m34*m42 + m11*m24*m32*m43 &
-            + m12*m21*m34*m43 + m12*m23*m31*m44 + m12*m24*m33*m41 &
-            + m13*m21*m32*m44 + m13*m22*m34*m41 + m13*m24*m31*m42 &
-            + m14*m21*m33*m42 + m14*m22*m31*m43 + m14*m23*m32*m41 &
-            - m11*m22*m34*m43 - m11*m23*m32*m44 - m11*m24*m33*m42 &
-            - m12*m21*m33*m44 - m12*m23*m34*m41 - m12*m24*m31*m43 &
-            - m13*m21*m34*m42 - m13*m22*m31*m44 - m13*m24*m32*m41 &
-            - m14*m21*m32*m43 - m14*m22*m33*m41 - m14*m23*m31*m42
-
-        if (abs(det) < 1.0d-18) then
-            info = 1
-            return
+        if (any(cell_at < 0)) then
+            print *, 'ERROR: dplr_lines needs a full logical (i,j) cell block'
+            stop 1
         end if
 
-        ! Compute inverse using cofactor/adjugate formula
-        ! Each element is cofactor divided by determinant
-        Ainv(1,1) =  ( m22*(m33*m44 - m34*m43) - m23*(m32*m44 - m34*m42) + m24*(m32*m43 - m33*m42) ) / det
-        Ainv(1,2) = -( m12*(m33*m44 - m34*m43) - m13*(m32*m44 - m34*m42) + m14*(m32*m43 - m33*m42) ) / det
-        Ainv(1,3) =  ( m12*(m23*m44 - m24*m43) - m13*(m22*m44 - m24*m42) + m14*(m22*m43 - m23*m42) ) / det
-        Ainv(1,4) = -( m12*(m23*m34 - m24*m33) - m13*(m22*m34 - m24*m32) + m14*(m22*m33 - m23*m32) ) / det
+        allocate(D(neq,neq,ugrid%nc), suba(neq,neq,ugrid%nc), supa(neq,neq,ugrid%nc))
+        allocate(rhs(neq,ugrid%nc), dU_old(neq,ugrid%nc))
+        allocate(al(neq,neq,npt), bl(neq,neq,npt), cl(neq,neq,npt), rl(neq,npt), xl(neq,npt))
 
-        Ainv(2,1) = -( m21*(m33*m44 - m34*m43) - m23*(m31*m44 - m34*m41) + m24*(m31*m43 - m33*m41) ) / det
-        Ainv(2,2) =  ( m11*(m33*m44 - m34*m43) - m13*(m31*m44 - m34*m41) + m14*(m31*m43 - m33*m41) ) / det
-        Ainv(2,3) = -( m11*(m23*m44 - m24*m43) - m13*(m21*m44 - m24*m41) + m14*(m21*m43 - m23*m41) ) / det
-        Ainv(2,4) =  ( m11*(m23*m34 - m24*m33) - m13*(m21*m34 - m24*m31) + m14*(m21*m33 - m23*m31) ) / det
+        call build_implicit_diag(ugrid, face, fconn, Ap, Am, E_mat, dt, D)
 
-        Ainv(3,1) =  ( m21*(m32*m44 - m34*m42) - m22*(m31*m44 - m34*m41) + m24*(m31*m42 - m32*m41) ) / det
-        Ainv(3,2) = -( m11*(m32*m44 - m34*m42) - m12*(m31*m44 - m34*m41) + m14*(m31*m42 - m32*m41) ) / det
-        Ainv(3,3) =  ( m11*(m22*m44 - m24*m42) - m12*(m21*m44 - m24*m41) + m14*(m21*m42 - m22*m41) ) / det
-        Ainv(3,4) = -( m11*(m22*m34 - m24*m32) - m12*(m21*m34 - m24*m31) + m14*(m21*m32 - m22*m31) ) / det
+        ! Per-cell sub/super-diagonal blocks (coupling to the j-1 / j+1
+        ! cell of the same line) through the bottom/top faces. Boundary
+        ! j-faces are already folded into D. The generic CL/CR test keeps
+        ! this independent of any assumed face orientation.
+        suba(:,:,:) = 0.0d0
+        supa(:,:,:) = 0.0d0
+        do c = 1, ugrid%nc
+            f = cconn%faceB(c)
+            if (face%ftype(f) == 0) then
+                call offdiag_block(face, fconn, Ap, Am, f, c, suba(:,:,c), nbr)
+                if (nbr /= cell_at(ugrid%jc(c)-1, ugrid%ic(c))) then
+                    print *, 'ERROR: line construction mismatch (bottom), cell', c
+                    stop 1
+                end if
+            end if
+            f = cconn%faceT(c)
+            if (face%ftype(f) == 0) then
+                call offdiag_block(face, fconn, Ap, Am, f, c, supa(:,:,c), nbr)
+                if (nbr /= cell_at(ugrid%jc(c)+1, ugrid%ic(c))) then
+                    print *, 'ERROR: line construction mismatch (top), cell', c
+                    stop 1
+                end if
+            end if
+        end do
 
-        Ainv(4,1) = -( m21*(m32*m43 - m33*m42) - m22*(m31*m43 - m33*m41) + m23*(m31*m42 - m32*m41) ) / det
-        Ainv(4,2) =  ( m11*(m32*m43 - m33*m42) - m12*(m31*m43 - m33*m41) + m13*(m31*m42 - m32*m41) ) / det
-        Ainv(4,3) = -( m11*(m22*m43 - m23*m42) - m12*(m21*m43 - m23*m41) + m13*(m21*m42 - m22*m41) ) / det
-        Ainv(4,4) =  ( m11*(m22*m33 - m23*m32) - m12*(m21*m33 - m23*m31) + m13*(m21*m32 - m22*m31) ) / det
+        dU_old(:,:) = 0.0d0
+        deltaU(:,:) = 0.0d0
 
-    end subroutine invert4x4_algebraic
+        do k = 0, kmax
+            ! Right-hand side: residual plus lagged i-direction coupling
+            rhs(:,:) = res(:,:)
+            if (k > 0) then
+                do c = 1, ugrid%nc
+                    f = cconn%faceL(c)
+                    if (face%ftype(f) == 0) call subtract_lagged(face, fconn, Ap, Am, f, c, dU_old, rhs(:,c))
+                    f = cconn%faceR(c)
+                    if (face%ftype(f) == 0) call subtract_lagged(face, fconn, Ap, Am, f, c, dU_old, rhs(:,c))
+                end do
+            end if
 
+            ! One block-tridiagonal solve per line (independent lines:
+            ! this is the data-parallel property)
+            do il = 1, nlin
+                do j = 1, npt
+                    c = cell_at(j, il)
+                    al(:,:,j) = suba(:,:,c)
+                    bl(:,:,j) = D(:,:,c)
+                    cl(:,:,j) = supa(:,:,c)
+                    rl(:,j)   = rhs(:,c)
+                end do
+                call block_tridiag(npt, al, bl, cl, rl, xl)
+                do j = 1, npt
+                    deltaU(:, cell_at(j, il)) = xl(:,j)
+                end do
+            end do
 
+            dU_old(:,:) = deltaU(:,:)
+        end do
+
+        deallocate(D, suba, supa, rhs, dU_old, al, bl, cl, rl, xl, cell_at)
+    end subroutine dplr_lines
+
+    ! Off-diagonal block of row c through interior face f, and the
+    ! neighbor cell it multiplies:
+    !   c = CL: block = +Sf A-_f, neighbor = CR
+    !   c = CR: block = -Sf A+_f, neighbor = CL
+    subroutine offdiag_block(face, fconn, Ap, Am, f, c, blk, nbr)
+        type(FaceType), intent(in) :: face
+        type(FaceConn), intent(in) :: fconn
+        real(8), intent(in)        :: Ap(:,:,:), Am(:,:,:)
+        integer, intent(in)        :: f, c
+        real(8), intent(out)       :: blk(neq,neq)
+        integer, intent(out)       :: nbr
+
+        if (fconn%CL(f) == c) then
+            blk = face%Sf(f) * Am(:,:,f)
+            nbr = fconn%CR(f)
+        else
+            blk = -face%Sf(f) * Ap(:,:,f)
+            nbr = fconn%CL(f)
+        end if
+    end subroutine offdiag_block
+
+    ! rhs_c -= (off-diagonal block through f) * dU_old(neighbor)
+    subroutine subtract_lagged(face, fconn, Ap, Am, f, c, dU_old, rhs_c)
+        type(FaceType), intent(in) :: face
+        type(FaceConn), intent(in) :: fconn
+        real(8), intent(in)        :: Ap(:,:,:), Am(:,:,:), dU_old(:,:)
+        integer, intent(in)        :: f, c
+        real(8), intent(inout)     :: rhs_c(neq)
+
+        if (fconn%CL(f) == c) then
+            rhs_c = rhs_c - face%Sf(f) * matmul(Am(:,:,f), dU_old(:, fconn%CR(f)))
+        else
+            rhs_c = rhs_c + face%Sf(f) * matmul(Ap(:,:,f), dU_old(:, fconn%CL(f)))
+        end if
+    end subroutine subtract_lagged
+
+    ! Block Thomas algorithm for  a_j x_{j-1} + b_j x_j + c_j x_{j+1} = r_j
+    ! (a_1 and c_n are ignored/zero). Blocks are neq x neq.
+    subroutine block_tridiag(n, a, b, c, r, x)
+        integer, intent(in)  :: n
+        real(8), intent(in)  :: a(neq,neq,n), b(neq,neq,n), c(neq,neq,n), r(neq,n)
+        real(8), intent(out) :: x(neq,n)
+        real(8) :: gam(neq,neq), ctil(neq,neq,n), dtil(neq,n), tmp(neq,neq)
+        integer :: j, ok
+
+        call invert_block(b(:,:,1), gam, ok)
+        if (ok /= 0) then
+            print *, 'ERROR: singular pivot block in line solve, j=1'
+            stop 1
+        end if
+        ctil(:,:,1) = matmul(gam, c(:,:,1))
+        dtil(:,1)   = matmul(gam, r(:,1))
+
+        do j = 2, n
+            tmp = b(:,:,j) - matmul(a(:,:,j), ctil(:,:,j-1))
+            call invert_block(tmp, gam, ok)
+            if (ok /= 0) then
+                print *, 'ERROR: singular pivot block in line solve, j=', j
+                stop 1
+            end if
+            ctil(:,:,j) = matmul(gam, c(:,:,j))
+            dtil(:,j)   = matmul(gam, r(:,j) - matmul(a(:,:,j), dtil(:,j-1)))
+        end do
+
+        x(:,n) = dtil(:,n)
+        do j = n-1, 1, -1
+            x(:,j) = dtil(:,j) - matmul(ctil(:,:,j), x(:,j+1))
+        end do
+    end subroutine block_tridiag
+
+    ! Invert a neq x neq block by Gauss-Jordan elimination with partial
+    ! pivoting (works for any neq, unlike a hardcoded 4x4 adjugate).
+    subroutine invert_block(A, Ainv, info)
+        real(8), intent(in)  :: A(neq,neq)
+        real(8), intent(out) :: Ainv(neq,neq)
+        integer, intent(out) :: info
+        real(8) :: w(neq, 2*neq), rowtmp(2*neq), piv
+        integer :: i, j, p
+
+        info = 0
+        w(:, 1:neq) = A
+        w(:, neq+1:2*neq) = 0.0d0
+        do i = 1, neq
+            w(i, neq+i) = 1.0d0
+        end do
+
+        do i = 1, neq
+            p = i - 1 + maxloc(abs(w(i:neq, i)), 1)
+            if (abs(w(p,i)) < 1.0d-30) then
+                info = 1
+                return
+            end if
+            if (p /= i) then
+                rowtmp = w(i,:);  w(i,:) = w(p,:);  w(p,:) = rowtmp
+            end if
+            piv = w(i,i)
+            w(i,:) = w(i,:) / piv
+            do j = 1, neq
+                if (j /= i) w(j,:) = w(j,:) - w(j,i) * w(i,:)
+            end do
+        end do
+
+        Ainv = w(:, neq+1:2*neq)
+    end subroutine invert_block
 
 end module

@@ -28,6 +28,12 @@ module input_params
         integer :: nplot    = 500
         real(8) :: CFL      = 0.8d0
         real(8) :: t_end    = -1.0d0    ! > 0: unsteady run, stop exactly at t_end (Sod)
+        ! Implicit (tflag=2) controls
+        integer :: imeth    = 2         ! 1 = DP-LUR point relaxation, 2 = DPLR line relaxation
+        integer :: kmax_imp = 4         ! relaxation steps after the initial solve (paper: 4)
+        real(8) :: CFL_max  = -1.0d0    ! ramp target; <= 0 means "no ramp, hold CFL"
+        real(8) :: CFL_growth = 1.1d0   ! geometric CFL ramp factor per iteration
+        real(8) :: CFL_ser  = 0.0d0     ! > 0: residual-based CFL bound (SER), CFL <= CFL_ser*CFL*R1/Ri
     end type SolverParams
 
     type FlowParams
@@ -91,10 +97,28 @@ module input_params
 
 ! nstop    : Maximum number of iterations
 ! nplot    : Write output every nplot iterations
-! CFL      : CFL number (true CFL w.r.t. face spectral radii)
+! CFL      : CFL number (true CFL w.r.t. face spectral radii);
+!            for implicit runs this is the STARTING CFL of the ramp
 ! t_end    : If > 0, run time-accurately and stop at t = t_end
 !            (final dt is clamped to land on it exactly);
 !            if <= 0, run to steady state / nstop.
+
+! imeth    : Implicit relaxation scheme (tflag = 2 only)
+!            1 = DP-LUR point relaxation (Wright et al. Eq. 2,
+!                full-matrix diagonal)
+!            2 = DPLR line relaxation along the body-normal
+!                j-index (Wright et al. Eq. 3-4)
+! kmax_imp : Number of relaxation steps after the initial solve
+!            (4 recommended by Wright et al.)
+! CFL_max  : Implicit runs ramp CFL geometrically from CFL up to
+!            CFL_max; <= 0 disables the ramp (constant CFL)
+! CFL_growth: Per-iteration ramp factor (e.g. 1.1)
+! CFL_ser  : If > 0, additionally bound the CFL by the residual
+!            drop (switched evolution relaxation):
+!              CFL <= max(CFL, CFL_ser * CFL * R(1)/R(i-1))
+!            This keeps the time step small while a shock is still
+!            moving through the grid (where the linearization is
+!            poor) and releases it as the flow converges. 0 = off.
 !======================================================
 
 contains
@@ -117,13 +141,15 @@ contains
         integer :: gridflag, Nx, Ny
         real(8) :: Lx, Ly, rampangle, Rcyl, Rox, Roy, theta_cyl, stretchFactor, dy1, rot_angle
         integer :: probflag, tflag, iuem, lim, iflux, ivisc, nstop, nplot
-        real(8) :: CFL, t_end
+        integer :: imeth, kmax_imp
+        real(8) :: CFL, t_end, CFL_max, CFL_growth, CFL_ser
         real(8) :: M, gamma, r0, P0
         real(8) :: rhoL, uL, PL, rhoR, uR, PR, xsplit
 
         namelist /grid_nml/   gridflag, Nx, Ny, Lx, Ly, rampangle, Rcyl, Rox, Roy, &
                               theta_cyl, stretchFactor, dy1, rot_angle
-        namelist /solver_nml/ probflag, tflag, iuem, lim, iflux, ivisc, nstop, nplot, CFL, t_end
+        namelist /solver_nml/ probflag, tflag, iuem, lim, iflux, ivisc, nstop, nplot, CFL, t_end, &
+                              imeth, kmax_imp, CFL_max, CFL_growth, CFL_ser
         namelist /flow_nml/   M, gamma, r0, P0, rhoL, uL, PL, rhoR, uR, PR, xsplit
 
         ! Seed the locals with the current (default) values
@@ -136,6 +162,8 @@ contains
         probflag = sp%probflag; tflag = sp%tflag; iuem = sp%iuem
         lim = sp%lim; iflux = sp%iflux; ivisc = sp%ivisc
         nstop = sp%nstop; nplot = sp%nplot; CFL = sp%CFL; t_end = sp%t_end
+        imeth = sp%imeth; kmax_imp = sp%kmax_imp
+        CFL_max = sp%CFL_max; CFL_growth = sp%CFL_growth; CFL_ser = sp%CFL_ser
 
         M = fp%M; gamma = fp%gamma; r0 = fp%r0; P0 = fp%P0
         rhoL = fp%rhoL; uL = fp%uL; PL = fp%PL
@@ -169,6 +197,14 @@ contains
         sp%probflag = probflag; sp%tflag = tflag; sp%iuem = iuem
         sp%lim = lim; sp%iflux = iflux; sp%ivisc = ivisc
         sp%nstop = nstop; sp%nplot = nplot; sp%CFL = CFL; sp%t_end = t_end
+        sp%imeth = imeth; sp%kmax_imp = kmax_imp
+        sp%CFL_growth = CFL_growth; sp%CFL_ser = CFL_ser
+        ! CFL_max <= 0 means "no ramp": hold the starting CFL
+        if (CFL_max > 0.0d0) then
+            sp%CFL_max = CFL_max
+        else
+            sp%CFL_max = CFL
+        end if
 
         fp%M = M; fp%gamma = gamma; fp%r0 = r0; fp%P0 = P0
         fp%T0 = P0 / (r0 * 287.0d0)

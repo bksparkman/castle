@@ -26,7 +26,7 @@ program FVM_Project
     character(len=100)   :: gridfile
 
     ! Simulation state
-    real(8)              :: CFL, time, dt
+    real(8)              :: CFL, time, dt, res_min
     logical              :: unsteady, laststep
 
     ! Solution variable
@@ -58,6 +58,7 @@ program FVM_Project
     CFL      = sp%CFL
     unsteady = (sp%t_end > 0.0d0)
     laststep = .false.
+    res_min  = -1.0d0
 
     if (gp%gridflag == 1) then
         print *, 'calling square grid'
@@ -197,11 +198,20 @@ program FVM_Project
         rho_residual(:) = 0.0d0
         ! CFL ramp only for implicit (tflag==2). These are TRUE CFLs, so
         ! explicit must stay near ~0.8; only implicit benefits from ramping.
+        ! Geometric ramp from sp%CFL up to sp%CFL_max (Wright et al.: start
+        ! near CFL~1, increase rapidly to the maximum stable value).
+        ! Optional residual-conditioned bound (SER): while a shock is
+        ! still moving through the grid the residual stays high and the
+        ! linearization is poor, so hold the CFL down; release it as the
+        ! residual drops. The bound uses the LOWEST residual seen so far
+        ! (a ratchet), not the instantaneous one: feeding the residual
+        ! straight back into the CFL couples the two and can lock the
+        ! solver into a period-2 limit cycle at the shock.
         if (sp%tflag == 2) then
-            if (i == 200) then
-                CFL = 1.0d0
-            elseif (i == 1000) then
-                CFL = 2.5d0
+            CFL = min(sp%CFL_max, sp%CFL * sp%CFL_growth**(i-1))
+            if (sp%CFL_ser > 0.0d0 .and. i > 1 .and. res_min > 0.0d0) then
+                CFL = min(CFL, max(sp%CFL, sp%CFL_ser * sp%CFL * &
+                          rho_residual_L2(1) / res_min))
             end if
         end if
 
@@ -235,6 +245,11 @@ program FVM_Project
         end do
 
         rho_residual_L2(i) = sqrt(sum(rho_residual))
+        if (i == 1) then
+            res_min = rho_residual_L2(1)
+        else
+            res_min = min(res_min, rho_residual_L2(i))
+        end if
 
         if (sp%tflag == 1) then
             ! Forward Euler
@@ -243,9 +258,12 @@ program FVM_Project
             end do
 
         elseif (sp%tflag == 2) then
-            ! Implicit
-            call implicit_timestep(ugrid, face, fconn, cconn, U, Ug, fp%M, dt, Ap, Am, &
-                                   deltaU, res, fp%gamma, E_mat)
+            ! Implicit: DP-LUR point relaxation or DPLR line relaxation
+            if (sp%imeth == 1) then
+                call dplur_point(ugrid, face, fconn, Ap, Am, E_mat, dt, sp%kmax_imp, res, deltaU)
+            else
+                call dplr_lines(ugrid, face, fconn, cconn, Ap, Am, E_mat, dt, sp%kmax_imp, res, deltaU)
+            end if
             U(:,:) = U(:,:) + deltaU(:,:)
 
         elseif (sp%tflag == 3) then
