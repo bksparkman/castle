@@ -87,6 +87,24 @@ work. Do it first because it makes every subsequent phase's diffs easier to read
 | `viscFlux` | `calc_flux_viscous` |
 | `update_solution`, `write_tecplot` | unchanged |
 
+### Face geometry (added during Step 4, from US3D `geometry` module reference)
+
+The user supplied a US3D `MODULE geometry` reference snippet
+(`xce`, `xcf`, `xcn`, `dw`, `tnw`, `ss`, `sx`, `voli`) partway through this
+session. Only the fields that are pure 1:1 renames of existing data are
+applied now; fields that imply a data/semantic restructuring are deferred
+to Phase 3 (3D extension), where that restructuring happens anyway.
+
+| Old | New | Notes |
+|---|---|---|
+| `Sf` | `ss` | Face area magnitude. Pure rename, applied in `grid_io.f90`. |
+| `fcx`, `fcy` | *(unchanged for now)* | US3D stores this as `xcf(3,1:nff)`, a single 3-vector per face. Ours is two separate scalar arrays (`fcx`, `fcy`); collapsing them into one vector-valued array is a restructuring, not a rename — deferred to Phase 3 alongside adding the 3rd (z) component. |
+| `nx`, `ny` | *(unchanged for now)* | US3D stores face orientation as `sx(1:3,1:3,1:nff)`, a full orthonormal basis per face. Ours is a 2-component unit normal. Not a rename — deferred to Phase 3. |
+| `vol` (on `grid_t`) | *(unchanged for now)* | US3D stores `voli`, the **inverse** volume. Renaming the identifier without inverting every consumer would silently change semantics. Deferred to Phase 3, done together with the actual inversion. |
+| — | `dw`, `tnw` | Wall distance / wall temperature — don't exist in this codebase yet. New fields, not renames — deferred to Phase 3. |
+| `xce` | `xce` | Already matches; no change needed. |
+| — | `xcn` | Node locations — not currently stored as a standalone array. New field, deferred to Phase 3. |
+
 ### Loop index semantics
 
 `i` = cell, `ii` = ghost/right-neighbor, `j` = face, `jj` = boundary-face offset, `zid` =

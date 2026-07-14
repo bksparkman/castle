@@ -31,7 +31,7 @@ module grid_io
     end type grid_t
 
     type :: face_t
-        real(8), allocatable :: Sf(:)        ! face length
+        real(8), allocatable :: ss(:)        ! face length
         real(8), allocatable :: nx(:), ny(:)        ! face normal components
         real(8), allocatable :: fcx(:), fcy(:)      ! face centroid
         integer, allocatable :: zn(:)         ! Which zone the boundary is on
@@ -566,7 +566,7 @@ contains
         integer :: idx(ugrid%nff), p, q, tmpi
         real(8) :: tmpr
         ! Now create sorted copies
-        real(8), allocatable :: Sf2(:), nx2(:), ny2(:), fcx2(:), fcy2(:)
+        real(8), allocatable :: ss2(:), nx2(:), ny2(:), fcx2(:), fcy2(:)
         integer, allocatable :: zn2(:), ftype2(:), orig2(:)
 
 
@@ -581,7 +581,7 @@ contains
         allocate(dx_j(Nx,Ny+1), dy_j(Nx,Ny+1), S_j(Nx,Ny+1))
         allocate(nx_j(Nx,Ny+1), ny_j(Nx,Ny+1), fcx_j(Nx,Ny+1), fcy_j(Nx,Ny+1))
 
-        allocate(face%Sf(nff), face%nx(nff), face%ny(nff), face%fcx(nff), face%fcy(nff), face%zn(nff), face%ftype(nff), face%orig_id(nff))
+        allocate(face%ss(nff), face%nx(nff), face%ny(nff), face%fcx(nff), face%fcy(nff), face%zn(nff), face%ftype(nff), face%orig_id(nff))
 
         !--- Compute i-faces (vertical) (i = 1..Nx+1, j = 1..Ny)
         do j = 1, Ny
@@ -637,7 +637,7 @@ contains
         do j = 1, Ny
             do i = 1, Nx+1
                 numface = numface + 1
-                face%Sf(numface)    = S_i(i,j)
+                face%ss(numface)    = S_i(i,j)
                 face%nx(numface)    = nx_i(i,j)
                 face%ny(numface)    = ny_i(i,j)
                 face%fcx(numface)   = fcx_i(i,j)
@@ -652,7 +652,7 @@ contains
         do j = 1, Ny+1
             do i = 1, Nx
                 numface = numface + 1
-                face%Sf(numface)    = S_j(i,j)
+                face%ss(numface)    = S_j(i,j)
                 face%nx(numface)    = nx_j(i,j)
                 face%ny(numface)    = ny_j(i,j)
                 face%fcx(numface)   = fcx_j(i,j)
@@ -690,10 +690,10 @@ contains
             end do
         end do
 
-        allocate(Sf2(nff), nx2(nff), ny2(nff), fcx2(nff), fcy2(nff), zn2(nff), ftype2(nff), orig2(nff))
+        allocate(ss2(nff), nx2(nff), ny2(nff), fcx2(nff), fcy2(nff), zn2(nff), ftype2(nff), orig2(nff))
 
         do p = 1, nff
-            Sf2(p)    = face%Sf(   idx(p) )
+            ss2(p)    = face%ss(   idx(p) )
             nx2(p)    = face%nx(   idx(p) )
             ny2(p)    = face%ny(   idx(p) )
             fcx2(p)   = face%fcx(  idx(p) )
@@ -704,7 +704,7 @@ contains
         end do
 
         ! Copy back to main arrays
-        face%Sf    = Sf2
+        face%ss    = ss2
         face%nx    = nx2
         face%ny    = ny2
         face%fcx   = fcx2
@@ -716,7 +716,7 @@ contains
         !--- Debugging output
         open(33, file='faces.dat', status='replace', action='write')
         do i = 1, numface
-            write(33, *) i, face%Sf(i), face%fcx(i), face%fcy(i), face%nx(i), face%ny(i), face%zn(i), face%ftype(i)
+            write(33, *) i, face%ss(i), face%fcx(i), face%fcy(i), face%nx(i), face%ny(i), face%zn(i), face%ftype(i)
         end do
         close(33)
 
