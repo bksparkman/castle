@@ -37,6 +37,11 @@ module grid_io
         integer, allocatable :: zn(:)         ! Which zone the boundary is on
         integer, allocatable :: ftype(:)         ! What type of boundary condition should be applied to faces at this zone
         integer, allocatable :: orig_id(:)
+        ! Face family: 1 = i-direction, 2 = j-direction, 3 = k-direction
+        ! (k only exists in 3D). Lets a direction-explicit reconstruction
+        ! loop (Phase 3 Session 2) filter faces by family without depending
+        ! on the post-sort block layout or the caller knowing Nx/Ny/Nz.
+        integer, allocatable :: idir(:)
         ! (2,2,nff): higher-order/second-neighbor element info per face, per
         ! side (side=1 -> CL side, side=2 -> CR side; -1/absent for a
         ! boundary face's missing CR side):
@@ -737,7 +742,7 @@ contains
         real(8) :: nx1,ny1,nz1, area1, fcx1,fcy1,fcz1
         real(8), allocatable :: ss2(:), nx2(:), ny2(:), nz2(:)
         real(8), allocatable :: xcf2(:,:)
-        integer, allocatable :: zn2(:), ftype2(:), orig2(:)
+        integer, allocatable :: zn2(:), ftype2(:), orig2(:), idir2(:)
         integer :: iu
 
         Nx = grid3d%Nx;  Ny = grid3d%Ny;  Nz = grid3d%Nz
@@ -746,6 +751,7 @@ contains
         allocate(face%ss(nff), face%nx(nff), face%ny(nff), face%nz(nff))
         allocate(face%xcf(3,nff))
         allocate(face%zn(nff), face%ftype(nff), face%orig_id(nff))
+        allocate(face%idir(nff))
 
         numface = 0
 
@@ -769,6 +775,7 @@ contains
                     face%zn(numface)    = zn_i(i,j,k)
                     face%ftype(numface) = ftype_i(i,j,k)
                     face%orig_id(numface) = numface
+                    face%idir(numface)  = 1
                 end do
             end do
         end do
@@ -793,6 +800,7 @@ contains
                     face%zn(numface)    = zn_j(i,j,k)
                     face%ftype(numface) = ftype_j(i,j,k)
                     face%orig_id(numface) = numface
+                    face%idir(numface)  = 2
                 end do
             end do
         end do
@@ -817,6 +825,7 @@ contains
                     face%zn(numface)    = zn_k(i,j,k)
                     face%ftype(numface) = ftype_k(i,j,k)
                     face%orig_id(numface) = numface
+                    face%idir(numface)  = 3
                 end do
             end do
         end do
@@ -845,17 +854,18 @@ contains
         end do
 
         allocate(ss2(nff), nx2(nff), ny2(nff), nz2(nff), xcf2(3,nff))
-        allocate(zn2(nff), ftype2(nff), orig2(nff))
+        allocate(zn2(nff), ftype2(nff), orig2(nff), idir2(nff))
         do p = 1, nff
             ss2(p)  = face%ss(idx(p));  nx2(p) = face%nx(idx(p));  ny2(p) = face%ny(idx(p));  nz2(p) = face%nz(idx(p))
             xcf2(:,p) = face%xcf(:,idx(p))
             zn2(p)    = face%zn(idx(p))
             ftype2(p) = face%ftype(idx(p))
             orig2(p)  = face%orig_id(idx(p))
+            idir2(p)  = face%idir(idx(p))
         end do
         face%ss = ss2;  face%nx = nx2;  face%ny = ny2;  face%nz = nz2
         face%xcf = xcf2
-        face%zn = zn2;  face%ftype = ftype2;  face%orig_id = orig2
+        face%zn = zn2;  face%ftype = ftype2;  face%orig_id = orig2;  face%idir = idir2
 
         open(newunit=iu, file='faces_3d.dat', status='replace', action='write')
         do i = 1, numface
@@ -882,7 +892,7 @@ contains
         ! Now create sorted copies
         real(8), allocatable :: ss2(:), nx2(:), ny2(:)
         real(8), allocatable :: xcf2(:,:)
-        integer, allocatable :: zn2(:), ftype2(:), orig2(:)
+        integer, allocatable :: zn2(:), ftype2(:), orig2(:), idir2(:)
 
 
         Nx = grid%Nx
@@ -897,6 +907,7 @@ contains
         allocate(nx_j(Nx,Ny+1), ny_j(Nx,Ny+1), fcx_j(Nx,Ny+1), fcy_j(Nx,Ny+1))
 
         allocate(face%ss(nff), face%nx(nff), face%ny(nff), face%nz(nff), face%xcf(3,nff), face%zn(nff), face%ftype(nff), face%orig_id(nff))
+        allocate(face%idir(nff))
         face%nz(:)  = 0.0d0
         face%xcf(3,:) = 0.0d0
 
@@ -962,6 +973,7 @@ contains
                 face%zn(numface)    = zn_i(i,j)
                 face%ftype(numface) = ftype_i(i,j)
                 face%orig_id(numface) = numface
+                face%idir(numface)  = 1
             end do
         end do
 
@@ -977,6 +989,7 @@ contains
                 face%zn(numface)    = zn_j(i,j)
                 face%ftype(numface) = ftype_j(i,j)
                 face%orig_id(numface) = numface
+                face%idir(numface)  = 2
             end do
         end do
 
@@ -1007,7 +1020,7 @@ contains
             end do
         end do
 
-        allocate(ss2(nff), nx2(nff), ny2(nff), xcf2(3,nff), zn2(nff), ftype2(nff), orig2(nff))
+        allocate(ss2(nff), nx2(nff), ny2(nff), xcf2(3,nff), zn2(nff), ftype2(nff), orig2(nff), idir2(nff))
 
         do p = 1, nff
             ss2(p)    = face%ss(   idx(p) )
@@ -1017,6 +1030,7 @@ contains
             zn2(p)    = face%zn(   idx(p) )
             ftype2(p) = face%ftype(idx(p) )
             orig2(p) = face%orig_id(idx(p))
+            idir2(p) = face%idir(idx(p))
         end do
 
         ! Copy back to main arrays
@@ -1027,6 +1041,7 @@ contains
         face%zn    = zn2
         face%ftype = ftype2
         face%orig_id = orig2
+        face%idir  = idir2
 
         !--- Debugging output
         open(33, file='faces.dat', status='replace', action='write')
