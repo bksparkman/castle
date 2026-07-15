@@ -96,6 +96,65 @@ module flux_inviscid_3d
     end subroutine set_bc_ghost3d
 
     !----------------------------------------------------------------
+    ! 3D counterpart of setup_implicit_bc (Flux2D.f90): boundary
+    ! reflection matrices E_mat = d(BigU_ghost)/d(BigU_CL), one 5x5
+    ! block per boundary face. Same BC-type dispatch as the ghost-state
+    ! builder above -- confirmed (Phase 3 Session 3 derivation) that no
+    ! BC type needs direction-specific handling beyond the extra nz
+    ! component: wall/symmetry is the reflection I - 2 n(x)n restricted
+    ! to the (u,v,w) momentum block, inlet is zero (prescribed), outlet
+    ! is identity (zero-gradient), no-slip is diag(1,-1,-1,-1,1).
+    !----------------------------------------------------------------
+    subroutine setup_implicit_bc3d(ugrid, face, E_mat)
+        implicit none
+        type(grid_t), intent(in) :: ugrid
+        type(face_t), intent(in)  :: face
+        real(8), intent(inout)      :: E_mat(ne3d, ne3d, ugrid%nff)
+        integer                     :: i, nif, nff, j
+        real(8)                     :: nx, ny, nz
+
+        nff  = ugrid%nff
+        nif = ugrid%nif
+
+        do i = nif+1, nff
+            nx = face%nx(i);  ny = face%ny(i);  nz = face%nz(i)
+
+            if (face%ftype(i) == 1) then
+                ! Wall / symmetry: reflect the full (u,v,w) block.
+                E_mat(:,:,i) = 0.0d0
+                E_mat(1,1,i) = 1.0d0
+                E_mat(2,2,i) = 1.0d0 - 2.0d0*nx*nx
+                E_mat(2,3,i) = -2.0d0*nx*ny
+                E_mat(2,4,i) = -2.0d0*nx*nz
+                E_mat(3,2,i) = -2.0d0*ny*nx
+                E_mat(3,3,i) = 1.0d0 - 2.0d0*ny*ny
+                E_mat(3,4,i) = -2.0d0*ny*nz
+                E_mat(4,2,i) = -2.0d0*nz*nx
+                E_mat(4,3,i) = -2.0d0*nz*ny
+                E_mat(4,4,i) = 1.0d0 - 2.0d0*nz*nz
+                E_mat(5,5,i) = 1.0d0
+            elseif (face%ftype(i) == 2) then
+                ! Inlet: prescribed values -> zero local matrix
+                E_mat(:,:,i) = 0.0d0
+            elseif (face%ftype(i) == 3) then
+                ! Outlet: zero-gradient -> identity
+                E_mat(:,:,i) = 0.0d0
+                do j = 1, ne3d
+                    E_mat(j,j,i) = 1.0d0
+                end do
+            elseif (face%ftype(i) == 4) then
+                ! No-slip: ghost = (rho, -rho*u, -rho*v, -rho*w, E)
+                E_mat(:,:,i) = 0.0d0
+                E_mat(1,1,i) =  1.0d0
+                E_mat(2,2,i) = -1.0d0
+                E_mat(3,3,i) = -1.0d0
+                E_mat(4,4,i) = -1.0d0
+                E_mat(5,5,i) =  1.0d0
+            end if
+        end do
+    end subroutine setup_implicit_bc3d
+
+    !----------------------------------------------------------------
     ! 3D extension of SWJacobians (Flux2D.f90): closed-form compact
     ! S^-1 C^-1 Lambda C S per Candler eq. (23), with w and nz restored.
     ! See Phase 3 Session 2 derivation: term-by-term identical to the 2D
