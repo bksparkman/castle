@@ -1,29 +1,26 @@
 !======================================================================
-! check_viscflux3d: Phase 3 Session 3, step 5 acceptance check.
+! check_viscflux3d: Phase 3 Session 3, step 5 acceptance check. Updated
+! Session 4 when viscFlux3d's gradient scheme switched from Green-Gauss
+! to WLSQ (grad_lsq3d) -- see viscflux3d.f90's header for why (Green-
+! Gauss was found to give a ~3.2x-too-high skin friction on a real
+! wall-clustered M5 flat-plate case; WLSQ removed the discrepancy).
 !
 ! Prescribes a combined Couette-shear + linear-thermal-conduction state
 ! (u = u0 + shear*y, T = T0 + dTdy*y, v=w=0, rho uniform, p = rho*Rgas*T)
 ! on a uniform square_grid, extruded one-cell-thick in k, and compares
-! the 3D viscous flux (viscFlux3d: Green-Gauss cell gradients + deferred
+! the 3D viscous flux (viscFlux3d: WLSQ cell gradients + deferred
 ! face-normal correction + 9 M-matrices) against the existing 2D
 ! baseline (viscflux.f90's viscFlux: WLSQ gradients) on the same i,j
 ! faces.
 !
 ! Both u(y) and T(y) are EXACTLY linear, so both gradient schemes should
-! recover the true gradient exactly on INTERIOR faces (the compact
-! two-point difference the deferred correction substitutes is exact for
-! a linear field regardless of the averaged-gradient scheme feeding it).
-! Faces adjacent to a domain boundary are reported separately: the wall
-! ghost states (built for a slip/adiabatic wall) imply zero wall-normal
-! gradient, which is inconsistent with this synthetic profile's genuine
-! nonzero gradient reaching the wall -- WLSQ ignores ghost info entirely
-! for boundary cells (one-sided interior fit), while Green-Gauss folds
-! the (here, physically-inconsistent) ghost value into the cell average,
-! so the two schemes are EXPECTED to disagree there. This mirrors the
-! already-documented "O(dx) viscous boundary error" limitation of the 2D
-! WLSQ scheme itself (see memory) -- not a new bug, a property of
-! comparing two different consistent-but-not-identical gradient schemes
-! against a boundary-inconsistent synthetic field.
+! recover the true gradient exactly everywhere (the compact two-point
+! difference the deferred correction substitutes is exact for a linear
+! field regardless of the averaged-gradient scheme feeding it, and WLSQ
+! itself is exact for a linear field on any non-degenerate stencil).
+! Since 2D and 3D now use the SAME gradient scheme, the wall-adjacent
+! faces (previously flagged as an expected Green-Gauss-vs-WLSQ boundary
+! disagreement) now match exactly too -- see check_flux_match below.
 !======================================================================
 program check_viscflux3d
     use grid_io
@@ -32,6 +29,7 @@ program check_viscflux3d
     use flux_viscous
     use flux_viscous_3d
     use grad_lsq
+    use grad_lsq3d
     implicit none
 
     ! --- 2D baseline pipeline ---
@@ -50,6 +48,7 @@ program check_viscflux3d
     type(face_t)          :: face3d
     type(cell_conn_t)     :: cconn3d
     type(face_conn_t)     :: fconn3d
+    type(grad_work3d_t)   :: lsq3d
     integer, allocatable :: ftype_i3(:,:,:), ftype_j3(:,:,:), ftype_k3(:,:,:)
     integer, allocatable :: zn_i3(:,:,:), zn_j3(:,:,:), zn_k3(:,:,:)
     real(8), allocatable :: BigU3d(:,:), BigU_ghost3d(:,:), fluxv3d(:,:)
@@ -97,7 +96,7 @@ program check_viscflux3d
     print '(A,I0,A,I0)', '  2D: nel=', ugrid2d%nel, '  nff=', ugrid2d%nff
 
     !==================================================================
-    ! 3D: one-cell-thick extrusion -> viscFlux3d (Green-Gauss pipeline)
+    ! 3D: one-cell-thick extrusion -> viscFlux3d (WLSQ pipeline)
     !==================================================================
     call extrude_3d(grid2d, 1, 1.0d0, ftype_i, ftype_j, zn_i, zn_j, &
                      grid3d, ftype_i3, ftype_j3, ftype_k3, zn_i3, zn_j3, zn_k3)
@@ -107,6 +106,7 @@ program check_viscflux3d
     call faceconncart3d(grid3d, ugrid3d, face3d, fconn3d)
     call cell2cell3d(ugrid3d, face3d, cconn3d, fconn3d)
     call build_ihop3d(ugrid3d, face3d, fconn3d, cconn3d)
+    call lsq_grad_setup3d(ugrid3d, face3d, fconn3d, lsq3d)
 
     allocate(BigU3d(ne3d, ugrid3d%nel), BigU_ghost3d(ne3d, ugrid3d%nff))
     allocate(fluxv3d(ne3d, ugrid3d%nff))
@@ -123,9 +123,9 @@ program check_viscflux3d
     end do
 
     call set_bc_ghost3d(ugrid3d, face3d, fconn3d, BigU3d, gamma, BigU_ghost3d, M_unused, rho0, rho0*Rgas*T0, T0)
-    call viscFlux3d(ugrid3d, face3d, fconn3d, BigU3d, BigU_ghost3d, gamma, visc_law, mu0, Pr, imode, fluxv3d)
+    call viscFlux3d(ugrid3d, face3d, fconn3d, lsq3d, BigU3d, BigU_ghost3d, gamma, visc_law, mu0, Pr, imode, fluxv3d)
 
-    print '(A)', '===== check_viscflux3d: 3D viscFlux3d (Green-Gauss) computed ====='
+    print '(A)', '===== check_viscflux3d: 3D viscFlux3d (WLSQ) computed ====='
     print '(A,I0,A,I0)', '  3D: nel=', ugrid3d%nel, '  nff=', ugrid3d%nff
 
     !==================================================================

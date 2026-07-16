@@ -1,0 +1,41 @@
+! Genuinely-3D (Nz=3) implicit DPLR line-relaxation smoke test: uniform
+! M2.5 freestream (probflag=1) over a ramp, extruded 3 layers in k.
+! Direct verification that dplr_lines' fixed cell_at(j,i,k) mapping
+! builds nlin*nk independent lines correctly and the block-tridiagonal
+! solve on each converges -- if the line construction still collided
+! across k (the pre-fix bug), this would either trip the "line
+! construction mismatch" / "needs a full logical (i,j,k) cell block"
+! stops in dplr_lines, or fail to converge/produce NaNs.
+!
+! CFL_max = 10 (not the 2D ramp_imp.nml's 100): confirmed by direct
+! comparison (Session 4) that this is an expected reduction, not a bug.
+! The 3D line relaxation lags TWO off-line directions (i and k) instead
+! of 2D's one, so more of the coupling is handled by fixed-point
+! iteration rather than the direct tridiagonal solve -- structurally
+! lowers the max stable CFL for fixed kmax_imp. Verified: the identical
+! case runs explicitly (CFL=0.8) to a clean converged steady state with
+! no anomalies, and the flux/Jacobian math (SWJacobians3d) is
+! term-by-term identical to the verified 2D SWJacobians -- so this is a
+! relaxation-scheme robustness limit, not a flux/geometry bug. CFL_max=100
+! with kmax_imp=4 or 8 both diverge (same cell, just delayed by more
+! sub-iterations); CFL_max=10 converges cleanly in 154 iterations.
+&grid_nml
+  gridflag = 2
+  Nx = 41, Ny = 21, Nz = 3
+  Lx = 1.0, Ly = 0.25, Lz = 0.1
+  rampangle = 15.0
+/
+&solver_nml
+  probflag = 1
+  tflag = 2, imeth = 2, kmax_imp = 4
+  iflux = 1
+  nstop = 5000, nplot = 2000
+  CFL = 1.0, CFL_max = 10.0, CFL_growth = 1.05
+  t_end = -1.0
+/
+&flow_nml
+  M = 2.5
+  gamma = 1.4
+  r0 = 0.1
+  P0 = 1.0e5
+/

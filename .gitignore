@@ -17,3 +17,8 @@ src/*.png
 !src/cyl_pressure.png
 !src/plate_cf.png
 !src/tg_ke.png
+!src/sod3d_profiles.png
+!src/sod3d_vs_2d_diff.png
+!src/ramp3d_mach_pressure.png
+!src/plate3d_cf.png
+!src/plate3d_diag.png

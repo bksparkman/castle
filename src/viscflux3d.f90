@@ -13,21 +13,25 @@
 ! W = (rho, u, v, w, T); column 1 is identically zero (no mass viscous
 ! flux, no density-gradient dependence), same as the 2D module.
 !
-! Gradient reconstruction is intentionally NOT the 2D module's WLSQ
-! scheme (that requires the general unstructured stencil this project's
-! 3D path deliberately avoids -- see recon_muscl3d). Instead:
-!   1. Cell-centered Green-Gauss gradients via three direction-explicit
-!      loops (one per face%idir family), each face scattering its
-!      face-averaged value * face normal * face area into its CL cell
-!      (outward) and subtracting from its CR cell (inward) -- the same
-!      loop-over-faces/accumulate-into-CL/subtract-from-CR idiom the
-!      residual assembly itself uses (CLAUDE.md).
-!   2. Face gradients: average of the two neighbor cells' Green-Gauss
-!      gradients, with the SAME deferred face-normal correction the 2D
-!      module uses (replace the e-component with the compact two-point
-!      difference) -- this half is structurally unchanged from 2D,
-!      just carrying a 3-component gradient and a 4th primitive (T
-!      stays at slot 4, w is new at slot 3... see wc ordering below).
+! Gradient reconstruction (Phase 3 Session 4 rewrite): WLSQ via
+! grad_lsq3d, replacing the original Session 3 Green-Gauss scheme.
+! History: Session 3's own docstring argued WLSQ "requires the general
+! unstructured stencil this project's 3D path deliberately avoids" --
+! that reasoning was already superseded within Session 4 itself, when
+! recon_muscl3d was rewritten from its ihop stencil to WLSQ (grad_lsq3d)
+! for excess numerical dissipation on the 3D Taylor-Green case. Green-
+! Gauss was independently found deficient here too: the 3D M5 viscous
+! flat-plate case (dy1=1e-4 wall clustering, ~100:1 near-wall cell
+! aspect ratio) converged to a skin-friction Cf ~3.2x the 2D solver's
+! result at matched resolution -- reproducibly, confirmed identical
+! across two independent runs at very different CFL schedules (CFL_max
+! 10 vs 50), ruling out a convergence artifact. Switching to the same
+! WLSQ scheme grad_lsq3d already provides (used for MUSCL reconstruction
+! and validated 2nd-order on both interior and boundary cells) removes
+! the Green-Gauss-specific stencil rather than tuning around it.
+! Face gradients still use the SAME deferred face-normal correction the
+! 2D module uses (replace the e-component with the compact two-point
+! difference) -- only the cell-centered gradient source changed.
 !
 ! Modes (imode): 1 = thin-layer (project gf onto the face normal before
 ! the M contraction), 2 = full Navier-Stokes (full 3-component gradient).
@@ -36,6 +40,7 @@ module flux_viscous_3d
     use grid_io
     use flux_inviscid_3d, only: ne3d
     use flux_viscous, only: viscosity
+    use grad_lsq3d
     implicit none
 
     contains
@@ -114,11 +119,12 @@ module flux_viscous_3d
     !   imode      : 1 = thin-layer, 2 = full Navier-Stokes
     !   flux_v     : viscous flux * face area, in the +n (CL->CR) direction
     !------------------------------------------------------------------
-    subroutine viscFlux3d(ugrid, face, fconn, BigU, BigU_ghost, gamma, &
+    subroutine viscFlux3d(ugrid, face, fconn, lsq3d, BigU, BigU_ghost, gamma, &
                           visc_law, mu0, Pr, imode, flux_v)
         type(grid_t),   intent(in)  :: ugrid
         type(face_t),    intent(in)  :: face
         type(face_conn_t),    intent(in)  :: fconn
+        type(grad_work3d_t), intent(in) :: lsq3d
         real(8), intent(in)  :: BigU(ne3d, ugrid%nel), BigU_ghost(ne3d, ugrid%nff)
         real(8), intent(in)  :: gamma, mu0, Pr
         integer, intent(in)  :: visc_law, imode
@@ -127,11 +133,11 @@ module flux_viscous_3d
         ! Gradient variable list: u, v, w, T
         integer, parameter :: nvg = 4
         real(8), allocatable :: wc(:,:)             ! (nvg, nel)
-        real(8), allocatable :: gradc(:,:,:)        ! (3, nvg, nel) Green-Gauss cell gradients
+        real(8), allocatable :: gradc(:,:,:)        ! (3, nvg, nel) WLSQ cell gradients
         real(8), allocatable :: wghost(:,:)         ! (nvg, nff)
 
         real(8) :: cp, r, p
-        real(8) :: WL(nvg), WR(nvg), Wface(nvg), gbar(3,nvg), gf(3,nvg)
+        real(8) :: WL(nvg), WR(nvg), gbar(3,nvg), gf(3,nvg)
         real(8) :: xl(3), xr(3), dxv(3), ds, ev(3)
         real(8) :: corr, gn
         real(8) :: uf, vf, wf, Tf, mu, lam, kcond
@@ -139,8 +145,7 @@ module flux_viscous_3d
         real(8) :: Myx(ne3d,ne3d), Myy(ne3d,ne3d), Myz(ne3d,ne3d)
         real(8) :: Mzx(ne3d,ne3d), Mzy(ne3d,ne3d), Mzz(ne3d,ne3d)
         real(8) :: gxvec(ne3d), gyvec(ne3d), gzvec(ne3d)
-        real(8) :: nvec(3), contrib(3,nvg)
-        integer :: c, f, k, CL, CR, fam
+        integer :: c, f, k, CL, CR
 
         cp = gamma * Rgas / (gamma - 1.0d0)
 
@@ -167,34 +172,12 @@ module flux_viscous_3d
         end do
 
         !==============================================================
-        ! Cell-centered Green-Gauss gradients: three direction-explicit
-        ! loops, one per face family, each face scattering its
-        ! contribution into CL (outward normal) and CR (inward normal).
+        ! Cell-centered WLSQ gradients (grad_lsq3d), one call per
+        ! primitive variable -- same source as MUSCL_reconstruct_3d's
+        ! inviscid slopes, reused here rather than a separate scheme.
         !==============================================================
-        gradc(:,:,:) = 0.0d0
-        do fam = 1, 3
-            do f = 1, ugrid%nff
-                if (face%idir(f) /= fam) cycle
-                CL = fconn%CL(f)
-                CR = fconn%CR(f)
-                nvec = (/ face%nx(f), face%ny(f), face%nz(f) /)
-
-                if (face%ftype(f) == 0) then
-                    Wface(:) = 0.5d0 * (wc(:,CL) + wc(:,CR))
-                else
-                    Wface(:) = 0.5d0 * (wc(:,CL) + wghost(:,f))
-                end if
-
-                do k = 1, nvg
-                    contrib(:,k) = Wface(k) * nvec(:) * face%ss(f)
-                end do
-
-                gradc(:,:,CL) = gradc(:,:,CL) + contrib(:,:)
-                if (face%ftype(f) == 0) gradc(:,:,CR) = gradc(:,:,CR) - contrib(:,:)
-            end do
-        end do
-        do c = 1, ugrid%nel
-            gradc(:,:,c) = gradc(:,:,c) / ugrid%vol(c)
+        do k = 1, nvg
+            call lsq_grad_scalar3d(ugrid, face, fconn, lsq3d, wc(k,:), gradc(:,k,:))
         end do
 
         !==============================================================
@@ -263,5 +246,130 @@ module flux_viscous_3d
 
         deallocate(wc, gradc, wghost)
     end subroutine viscFlux3d
+
+    !------------------------------------------------------------------
+    ! N = dW/dU, 3D counterpart of visc_N_matrix (viscflux.f90): Jacobian
+    ! of W = (rho,u,v,w,T) with respect to BigU = (rho,rho*u,rho*v,rho*w,E).
+    ! Same derivation as 2D with |u|^2 -> u^2+v^2+w^2 and a third momentum
+    ! row/column; term-by-term identical otherwise.
+    !------------------------------------------------------------------
+    subroutine visc_N_matrix3d(Uc, gamma, N)
+        real(8), intent(in)  :: Uc(ne3d), gamma
+        real(8), intent(out) :: N(ne3d,ne3d)
+        real(8) :: r, u, v, w, gm1
+
+        r   = Uc(1)
+        u   = Uc(2) / r
+        v   = Uc(3) / r
+        w   = Uc(4) / r
+        gm1 = gamma - 1.0d0
+
+        N(:,:) = 0.0d0
+        N(1,1) = 1.0d0
+
+        N(2,1) = -u / r
+        N(2,2) = 1.0d0 / r
+        N(3,1) = -v / r
+        N(3,3) = 1.0d0 / r
+        N(4,1) = -w / r
+        N(4,4) = 1.0d0 / r
+
+        ! T = p/(rho Rgas), p = (gamma-1)(E - 0.5 rho |u|^2), |u|^2 = u^2+v^2+w^2:
+        N(5,1) = gm1 * ( (u*u + v*v + w*w) - Uc(5)/r ) / (r * Rgas)
+        N(5,2) = -gm1 * u / (r * Rgas)
+        N(5,3) = -gm1 * v / (r * Rgas)
+        N(5,4) = -gm1 * w / (r * Rgas)
+        N(5,5) =  gm1     / (r * Rgas)
+    end subroutine visc_N_matrix3d
+
+    !------------------------------------------------------------------
+    ! Viscous contribution to the 3D implicit split-flux Jacobians, 3D
+    ! counterpart of add_visc_jacobians (viscflux.f90). The thin-layer
+    ! compact face viscous flux is  Fv_f ~ Mn * (W_R - W_L)/ds, with Mn
+    ! the face-normal contraction of the full 3x3 block of M tensors
+    ! (derived by projecting the gradient onto the face normal before
+    ! the M contraction, same as viscFlux3d's imode=1 path):
+    !   Mn = Mxx nx^2 + Myy ny^2 + Mzz nz^2
+    !        + (Mxy+Myx) nx ny + (Mxz+Mzx) nx nz + (Myz+Mzy) ny nz
+    ! which reduces exactly to the 2D Mn (viscflux.f90) when nz=0 and
+    ! the z-block vanishes. Transport coefficients frozen at face
+    ! values (Tysinger-Caughey), same convention as 2D.
+    !------------------------------------------------------------------
+    subroutine add_visc_jacobians3d(ugrid, face, fconn, BigU, BigU_ghost, gamma, &
+                                    visc_law, mu0, Pr, Ap, Am)
+        use flux_viscous, only: viscosity
+        type(grid_t), intent(in)    :: ugrid
+        type(face_t),  intent(in)    :: face
+        type(face_conn_t),  intent(in)    :: fconn
+        real(8), intent(in)            :: BigU(ne3d, ugrid%nel), BigU_ghost(ne3d, ugrid%nff)
+        real(8), intent(in)            :: gamma, mu0, Pr
+        integer, intent(in)            :: visc_law
+        real(8), intent(inout)         :: Ap(ne3d,ne3d,ugrid%nff), Am(ne3d,ne3d,ugrid%nff)
+
+        real(8) :: cp, ds, nx, ny, nz
+        real(8) :: UR_st(ne3d), rl, rr, ul, vl, wl, ur, vr, wr, Pl, Prs, Tl, Tr
+        real(8) :: uf, vf, wf, Tf, mu, lam, kcond
+        real(8) :: Mxx(ne3d,ne3d), Mxy(ne3d,ne3d), Mxz(ne3d,ne3d)
+        real(8) :: Myx(ne3d,ne3d), Myy(ne3d,ne3d), Myz(ne3d,ne3d)
+        real(8) :: Mzx(ne3d,ne3d), Mzy(ne3d,ne3d), Mzz(ne3d,ne3d)
+        real(8) :: Mn(ne3d,ne3d), NL(ne3d,ne3d), NR(ne3d,ne3d)
+        integer :: f, CL, CR
+
+        cp = gamma * Rgas / (gamma - 1.0d0)
+
+        do f = 1, ugrid%nff
+            CL = fconn%CL(f)
+            CR = fconn%CR(f)
+            nx = face%nx(f)
+            ny = face%ny(f)
+            nz = face%nz(f)
+
+            if (face%ftype(f) == 0) then
+                UR_st(:) = BigU(:,CR)
+                ds = sqrt( (ugrid%xce(1,CR) - ugrid%xce(1,CL))**2 &
+                         + (ugrid%xce(2,CR) - ugrid%xce(2,CL))**2 &
+                         + (ugrid%xce(3,CR) - ugrid%xce(3,CL))**2 )
+            else
+                UR_st(:) = BigU_ghost(:,f)
+                ds = 2.0d0 * sqrt( (face%xcf(1,f) - ugrid%xce(1,CL))**2 &
+                                 + (face%xcf(2,f) - ugrid%xce(2,CL))**2 &
+                                 + (face%xcf(3,f) - ugrid%xce(3,CL))**2 )
+            end if
+
+            rl = BigU(1,CL)
+            ul = BigU(2,CL)/rl
+            vl = BigU(3,CL)/rl
+            wl = BigU(4,CL)/rl
+            Pl = (gamma-1.0d0)*(BigU(5,CL) - 0.5d0*rl*(ul*ul + vl*vl + wl*wl))
+            Tl = Pl / (rl * Rgas)
+
+            rr  = UR_st(1)
+            ur  = UR_st(2)/rr
+            vr  = UR_st(3)/rr
+            wr  = UR_st(4)/rr
+            Prs = (gamma-1.0d0)*(UR_st(5) - 0.5d0*rr*(ur*ur + vr*vr + wr*wr))
+            Tr  = Prs / (rr * Rgas)
+
+            uf = 0.5d0*(ul + ur)
+            vf = 0.5d0*(vl + vr)
+            wf = 0.5d0*(wl + wr)
+            Tf = 0.5d0*(Tl + Tr)
+
+            mu    = viscosity(Tf, visc_law, mu0)
+            lam   = -2.0d0/3.0d0 * mu
+            kcond = mu * cp / Pr
+
+            call visc_M_matrices3d(uf, vf, wf, mu, lam, kcond, &
+                                    Mxx, Mxy, Mxz, Myx, Myy, Myz, Mzx, Mzy, Mzz)
+            Mn = Mxx*nx*nx + Myy*ny*ny + Mzz*nz*nz &
+               + (Mxy + Myx)*nx*ny + (Mxz + Mzx)*nx*nz + (Myz + Mzy)*ny*nz
+
+            call visc_N_matrix3d(BigU(:,CL), gamma, NL)
+            call visc_N_matrix3d(UR_st,   gamma, NR)
+
+            Ap(:,:,f) = Ap(:,:,f) + matmul(Mn, NL) / ds
+            Am(:,:,f) = Am(:,:,f) - matmul(Mn, NR) / ds
+        end do
+    end subroutine add_visc_jacobians3d
 
 end module flux_viscous_3d

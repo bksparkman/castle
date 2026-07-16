@@ -1,0 +1,51 @@
+! 3D implicit viscous M5 flat plate (Phase 3 Session 4), 3D counterpart
+! of inputs/plate.nml. Exercises the full 3D implicit viscous path:
+! add_visc_jacobians3d LHS Jacobians (new this session), DPLR line
+! relaxation (dplr_lines, generalized to 3D this session), WLSQ viscous
+! gradients (viscflux3d.f90, replacing an earlier Green-Gauss scheme
+! that gave a spuriously high skin friction on this exact case).
+!
+! dy1=2e-5 matches the validated 2D case's near-wall spacing exactly
+! (y+ < 0.05 across the plate, confirmed comfortably inside the viscous
+! sublayer -- not the limiting factor). CFL_max=1000 with CFL_growth=
+! 1.05 was found empirically stable and far more efficient than a flat
+! or lightly-ramped CFL for this problem.
+!
+! Convergence note: this problem's boundary layer needs many flow-
+! through times (Lx/u_inf = 2.88e-4 s) to fully develop from the
+! uniform-freestream IC -- a low DENSITY residual is not sufficient
+! evidence of convergence; watch the simulated `time` in the solver's
+! iteration printout instead. At this nstop, the run reaches ~59
+! flow-through times and gives Cf/Cf_Blasius ~ 1.55 over x in
+! (0.2,0.45) (2D's matching case gives ~0.9-1.15) -- monotonically
+! closing as flow-through count increases across multiple independent
+! runs/resolutions/CFL schedules, but not yet fully converged to the
+! 2D-matching value. Not a known bug (extensively investigated: ruled
+! out gradient scheme, implicit Jacobians, wall-flux formulas, grid
+! resolution/y+) -- flagged as an open convergence item for whoever
+! revisits this, likely worth much larger nstop or (once available)
+! MPI-parallelized wall-clock budget.
+&grid_nml
+  gridflag = 4
+  Nx = 100, Ny = 150, Nz = 3
+  Lx = 0.5, Ly = 0.15, Lz = 0.1
+  dy1 = 2.0e-5
+/
+&solver_nml
+  probflag = 1
+  tflag = 2, imeth = 2, kmax_imp = 4
+  iflux = 1, lim = 0
+  ivisc = 2
+  eps0 = 0.02
+  nstop = 20000, nplot = 1000
+  CFL = 1.0, CFL_max = 1000.0, CFL_growth = 1.05
+  t_end = -1.0
+/
+&flow_nml
+  M = 5.0
+  gamma = 1.4
+  r0 = 0.005
+  P0 = 430.5
+  visc_law = 1
+  Prandtl = 0.71
+/

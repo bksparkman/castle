@@ -234,6 +234,31 @@ module flux_inviscid_3d
         A(5,:) = un * dPdU(:) + p * dundU(:)
     end subroutine wall_flux_jacobian3d
 
+    ! Array-level conserved -> primitive conversion, 3D counterpart of
+    ! cons2prim (Flux2D.f90), extended with w-momentum.
+    subroutine cons2prim3d(BigU, gamma, ugrid, r, u, v, w, velmag, E, p, c, ho)
+        implicit none
+        type(grid_t), intent(in) :: ugrid
+        real(8), intent(in)  :: BigU(ne3d,ugrid%nel), gamma
+        real(8), intent(out) :: r(ugrid%nel), u(ugrid%nel), v(ugrid%nel), w(ugrid%nel)
+        real(8), intent(out) :: velmag(ugrid%nel), E(ugrid%nel), p(ugrid%nel), c(ugrid%nel), ho(ugrid%nel)
+        integer :: i, nel
+
+        nel = ugrid%nel
+
+        do i = 1, nel
+            r(i) = BigU(1,i)
+            u(i) = BigU(2,i) / r(i)
+            v(i) = BigU(3,i) / r(i)
+            w(i) = BigU(4,i) / r(i)
+            velmag(i) = sqrt(u(i)**2 + v(i)**2 + w(i)**2)
+            E(i) = BigU(5,i)
+            p(i) = (gamma - 1.0d0) * (E(i) - 0.5d0 * r(i) * velmag(i)**2)
+            c(i) = sqrt(gamma * p(i) / r(i))
+            ho(i) = (E(i) + p(i)) / r(i)
+        end do
+    end subroutine cons2prim3d
+
     ! BigU = (rho, rho*u, rho*v, rho*w, E)  ->  W = (rho, u, v, w, p)
     subroutine cons_to_prim_single3d(BigU, gamma, W)
         implicit none

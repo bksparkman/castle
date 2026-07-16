@@ -281,9 +281,9 @@ program FVM_Project
         elseif (sp%tflag == 2) then
             ! Implicit: DP-LUR point relaxation or DPLR line relaxation
             if (sp%imeth == 1) then
-                call dplur_point(ugrid, face, fconn, Ap, Am, E_mat, dt, sp%kmax_imp, duex, deltaU)
+                call dplur_point(ugrid, face, fconn, ne, Ap, Am, E_mat, dt, sp%kmax_imp, duex, deltaU)
             else
-                call dplr_lines(ugrid, face, fconn, cconn, Ap, Am, E_mat, dt, sp%kmax_imp, duex, deltaU)
+                call dplr_lines(ugrid, face, fconn, cconn, ne, Ap, Am, E_mat, dt, sp%kmax_imp, duex, deltaU)
             end if
             BigU(:,:) = BigU(:,:) + deltaU(:,:)
 

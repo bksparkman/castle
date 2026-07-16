@@ -20,6 +20,7 @@ program check_flux3d
     use flux_inviscid_3d
     use recon_muscl3d
     use grad_lsq
+    use grad_lsq3d
     implicit none
 
     ! --- 2D baseline pipeline ---
@@ -39,6 +40,7 @@ program check_flux3d
     type(face_t)          :: face3d
     type(cell_conn_t)     :: cconn3d
     type(face_conn_t)     :: fconn3d
+    type(grad_work3d_t)   :: lsq3d
     integer, allocatable :: ftype_i3(:,:,:), ftype_j3(:,:,:), ftype_k3(:,:,:)
     integer, allocatable :: zn_i3(:,:,:), zn_j3(:,:,:), zn_k3(:,:,:)
     real(8), allocatable :: BigU3d(:,:), BigU_ghost3d(:,:), UL3d(:,:), UR3d(:,:), flux3d(:,:)
@@ -102,7 +104,7 @@ program check_flux3d
     call gridconn3d(grid3d, ugrid3d, face3d, cconn3d)
     call faceconncart3d(grid3d, ugrid3d, face3d, fconn3d)
     call cell2cell3d(ugrid3d, face3d, cconn3d, fconn3d)
-    call build_ihop3d(ugrid3d, face3d, fconn3d, cconn3d)
+    call lsq_grad_setup3d(ugrid3d, face3d, fconn3d, lsq3d)
 
     allocate(BigU3d(ne3d, ugrid3d%nel), BigU_ghost3d(ne3d, ugrid3d%nff))
     allocate(UL3d(ne3d, ugrid3d%nff), UR3d(ne3d, ugrid3d%nff))
@@ -124,7 +126,7 @@ program check_flux3d
 
     call set_bc_ghost3d(ugrid3d, face3d, fconn3d, BigU3d, gamma, BigU_ghost3d, &
                          M_unused, r0_unused, P0_unused, T0_unused)
-    call MUSCL_reconstruct_3d(BigU3d, BigU_ghost3d, ugrid3d, face3d, fconn3d, UL3d, UR3d, &
+    call MUSCL_reconstruct_3d(BigU3d, BigU_ghost3d, ugrid3d, face3d, fconn3d, lsq3d, UL3d, UR3d, &
                                limiter_type, muscl_order)
     call MSW1_flux3d(UL3d, UR3d, gamma, ugrid3d, face3d, flux3d, Ap3d, Am3d)
 

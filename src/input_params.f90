@@ -6,8 +6,10 @@ module input_params
         integer :: gridflag = 2
         integer :: Nx       = 101
         integer :: Ny       = 51
+        integer :: Nz       = 1          ! 3D driver only: k-extrusion layers (1 = degenerate/2D)
         real(8) :: Lx       = 1.0d0
         real(8) :: Ly       = 0.25d0
+        real(8) :: Lz       = 1.0d0      ! 3D driver only: extrusion depth
         real(8) :: rampangle= 15.0d0
         real(8) :: Rcyl     = 0.1d0
         real(8) :: Rox      = 0.25d0
@@ -164,8 +166,8 @@ contains
 
         ! Local mirrors of the type components (namelists of plain
         ! variables are more portable than derived-type namelists).
-        integer :: gridflag, Nx, Ny
-        real(8) :: Lx, Ly, rampangle, Rcyl, Rox, Roy, theta_cyl, stretchFactor, dy1, rot_angle
+        integer :: gridflag, Nx, Ny, Nz
+        real(8) :: Lx, Ly, Lz, rampangle, Rcyl, Rox, Roy, theta_cyl, stretchFactor, dy1, rot_angle
         integer :: probflag, tflag, iuem, lim, iflux, ivisc, nstop, nplot
         integer :: imeth, kmax_imp
         real(8) :: eps0
@@ -175,7 +177,7 @@ contains
         real(8) :: mu0, Prandtl
         real(8) :: rhoL, uL, PL, rhoR, uR, PR, xsplit
 
-        namelist /grid_nml/   gridflag, Nx, Ny, Lx, Ly, rampangle, Rcyl, Rox, Roy, &
+        namelist /grid_nml/   gridflag, Nx, Ny, Nz, Lx, Ly, Lz, rampangle, Rcyl, Rox, Roy, &
                               theta_cyl, stretchFactor, dy1, rot_angle
         namelist /solver_nml/ probflag, tflag, iuem, lim, iflux, ivisc, nstop, nplot, eps0, CFL, t_end, &
                               imeth, kmax_imp, CFL_max, CFL_growth, CFL_ser
@@ -183,8 +185,8 @@ contains
                               rhoL, uL, PL, rhoR, uR, PR, xsplit
 
         ! Seed the locals with the current (default) values
-        gridflag = gp%gridflag; Nx = gp%Nx; Ny = gp%Ny
-        Lx = gp%Lx; Ly = gp%Ly; rampangle = gp%rampangle
+        gridflag = gp%gridflag; Nx = gp%Nx; Ny = gp%Ny; Nz = gp%Nz
+        Lx = gp%Lx; Ly = gp%Ly; Lz = gp%Lz; rampangle = gp%rampangle
         Rcyl = gp%Rcyl; Rox = gp%Rox; Roy = gp%Roy
         theta_cyl = gp%theta_cyl; stretchFactor = gp%stretchFactor
         dy1 = gp%dy1; rot_angle = gp%rot_angle
@@ -219,8 +221,8 @@ contains
         end if
 
         ! Copy back
-        gp%gridflag = gridflag; gp%Nx = Nx; gp%Ny = Ny
-        gp%Lx = Lx; gp%Ly = Ly; gp%rampangle = rampangle
+        gp%gridflag = gridflag; gp%Nx = Nx; gp%Ny = Ny; gp%Nz = Nz
+        gp%Lx = Lx; gp%Ly = Ly; gp%Lz = Lz; gp%rampangle = rampangle
         gp%Rcyl = Rcyl; gp%Rox = Rox; gp%Roy = Roy
         gp%theta_cyl = theta_cyl; gp%stretchFactor = stretchFactor
         gp%dy1 = dy1; gp%rot_angle = rot_angle

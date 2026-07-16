@@ -1,0 +1,31 @@
+! 3D Taylor-Green vortex, full Navier-Stokes, explicit SSP-RK3 (no 3D
+! implicit viscous Jacobians yet -- see Phase 3 Session 4 notes).
+! Quarter-domain [0,pi]^3 (k = 1), slip walls = TG symmetry planes on
+! all 6 faces. nu = mu0/r0 = 2 -> exact KE decay exp(-4*nu*k^2*t) =
+! exp(-8t); at t_end=0.25, ratio = exp(-2) = 0.13534 (same benchmark
+! number as the 2D tg.nml case). Unlike the 2D case, w-momentum is
+! genuinely nonzero here once vortex stretching spins up (w=0 only at
+! t=0).
+&grid_nml
+  gridflag = 1
+  Nx = 64, Ny = 64, Nz = 64
+  Lx = 3.14159265358979, Ly = 3.14159265358979, Lz = 3.14159265358979
+/
+&solver_nml
+  probflag = 4
+  tflag = 3
+  iflux = 2, lim = 0
+  ivisc = 2
+  nstop = 20000, nplot = 2000
+  CFL = 0.8
+  t_end = 0.25
+/
+&flow_nml
+  M = 0.1
+  gamma = 1.4
+  r0 = 1.0
+  P0 = 1.0e5
+  visc_law = 0
+  mu0 = 2.0
+  Prandtl = 0.71
+/
