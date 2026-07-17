@@ -27,6 +27,7 @@ program FVM_Project_3D
     use recon_muscl3d
     use flux_viscous_3d
     use timestep
+    use timestep_lines
     use postpar_3d
     implicit none
 

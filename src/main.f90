@@ -4,6 +4,7 @@ program FVM_Project
     use initial_cond
     use flux_inviscid
     use timestep
+    use timestep_lines
     use postpar
     use grad_lsq
     use flux_viscous
