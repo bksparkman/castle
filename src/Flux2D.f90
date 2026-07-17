@@ -79,25 +79,21 @@ module flux_inviscid
         end do
     end subroutine
 
-    subroutine setup_implicit_bc(ugrid, face, fconn, cconn, E_mat)
+    subroutine setup_implicit_bc(ugrid, face, E_mat)
         type(grid_t), intent(in) :: ugrid
         type(face_t), intent(in)  :: face
-        type(face_conn_t), intent(in)  :: fconn
-        type(cell_conn_t), intent(in)  :: cconn
         ! E_mat stores one ne x ne matrix per face; only boundary faces
         ! (nif+1..nff) are filled. NOTE: the dummy must span the full face
         ! range -- an explicit-shape dummy declared (nif+1:nff) silently
         ! re-maps onto the FIRST nff-nif slabs of the actual argument, so
         ! the boundary matrices would land on interior-face slots.
         real(8), intent(inout)      :: E_mat(ne, ne, ugrid%nff)
-        integer                     :: i, nif, nff, nel, CL, CR, CLL, CRR
-        integer                     :: fL, fR, fB, fT, fLL, fRR, fBB, fTT
+        integer                     :: i, nif, nff
         integer                     :: j
         real(8)                     :: nx, ny
 
         nff  = ugrid%nff
         nif = ugrid%nif
-        nel  = ugrid%nel
 
         ! Loop through all boundary faces
         do i = nif+1, nff
@@ -136,41 +132,6 @@ module flux_inviscid
 
     end subroutine
 
-    ! subroutine MUSCL(BigU, gamma, ugrid, face, cconn, fconn, flux, M, BigU_ghost)
-    !     implicit none
-    !     type(grid_t), intent(in) :: ugrid
-    !     type(face_t), intent(in)  :: face
-    !     type(face_conn_t), intent(in)  :: fconn
-    !     real(8), intent(inout)      :: BigU(4, ugrid%nel)
-    !     real(8), intent(in)         :: gamma, M
-    !     real(8), intent(out)        :: flux(4, ugrid%nff)
-    !     real(8)                     :: phi(ugrid%nel), nx, ny, BigU_ghost(4, ugrid%nbf)
-    !     integer:: i, nel, nff, CL, CR, limflag
-
-    !     nel = ugrid%nel
-    !     ! Allocate arrays for reconstructed interface states
-    !     ! allocate(UL(3, N-1), UR(3, N-1))
-    !     ! allocate(FL(3, N-1), FR(3, N-1))
-    !     allocate(phi(4, nel))
-
-    !     ! For now, just call MSW1
-    !     call MSW1(BigU, gamma, ugrid, face, fconn, flux, M, BigU_ghost)
-
-    !     call Limiter(ugrid, BigU, BigU_ghost, phi, limflag)
-
-    !     ! Reconstruct Left and Right States at each face
-    !     do i = 1, ugrid%nff
-            
-    !         nx = face%nx(i)
-    !         ny = face%ny(i)
-    !         CL = fconn%CL(i)
-    !         CR = fconn%CR(i)
-            
-    !         !UL(k, i) = BigU(k, CL) + 
-    !     end do
-
-    ! end subroutine
-
     !----------------------------------------------------------------
     ! MSW1: compute face fluxes for all faces and return flux(:,f) for f = 1..nff
     ! This is the routine you can call from the main program.
@@ -197,7 +158,7 @@ module flux_inviscid
         real(8), allocatable :: wt(:)
 
         ! Important for matrix construction
-        real(8) :: lam, lp, lm, lt, lh, eps, unL, unR, nx, ny, Ucl(ne), Ucr(ne)
+        real(8) :: lam, lp, lm, lt, lh, eps, unL, unR, nx, ny, Ucr(ne)
         real(8) :: rL, uvelL, vvelL, velmagL, EL, PL, c_soundL, hoL
         real(8) :: rR, uvelR, vvelR, velmagR, ER, PR, c_soundR, hoR
 
@@ -389,65 +350,65 @@ module flux_inviscid
 
         real(8), allocatable :: UL(:,:), UR(:,:)
         real(8) :: W_L(ne), W_R(ne) ! Primitives for Jacobian
+        real(8) :: Ubl(ne), Ubr(ne) ! pressure-blended states for the Jacobians
         real(8) :: eps, lam, lp, lm, lt, lh, nx, ny, unL, unR
+        real(8) :: pgrad, wt
         integer :: i, nff
 
         nff = ugrid%nff
         eps = 0.30d0    ! relative limiter eps0; helpers scale it by the local sound speed
         if (present(eps0_in)) eps = eps0_in
-        
+
         allocate(UL(ne, nff), UR(ne, nff))
-        
+
         ! 1. Perform MUSCL reconstruction
         !    (Returns Conserved UL, UR, but uses Primitives internally;
         !     slopes from the Stage 5 WLSQ gradient operator)
         call MUSCL_reconstruct(BigU, BigU_ghost, ugrid, face, fconn, lsq, UL, UR, limiter_type, muscl_order)
-        
+
         ! 2. Apply Boundary Conditions to UR (Ghost Cells)
         do i = ugrid%nif+1, nff
             UR(:,i) = BigU_ghost(:,i)
         end do
-        
+
         ! 3. Compute Fluxes
         do i = 1, nff
             nx = face%nx(i)
             ny = face%ny(i)
-            
-            ! --- FLUX SPLITTING: flux = A+(UL)*UL + A-(UR)*UR ---
 
-            ! A. Left State (UL is Conserved) -> Need Primitives for Jacobian A+
+            ! --- MODIFIED Steger-Warming: like MSW1 above, the split
+            ! Jacobians are evaluated at states blended toward the face
+            ! average with the pressure-gradient weight (wt -> 1 smooth:
+            ! nearly central; wt -> 0 at shocks: one-sided). Originally
+            ! omitted from this MUSCL path (plain SW), which over-diffuses
+            ! wall boundary layers.
             call cons_to_prim_single(UL(:,i), gamma, W_L)
-            
-            ! Unpack Primitives for Jacobian helper
+            call cons_to_prim_single(UR(:,i), gamma, W_R)
+            pgrad = (W_R(4) - W_L(4)) / min(W_R(4), W_L(4))
+            wt = 1.0d0 / (1.0d0 + pgrad*pgrad)
+            Ubl(:) = 0.5d0*wt*(UL(:,i) + UR(:,i)) + (1.0d0 - wt)*UL(:,i)
+            Ubr(:) = 0.5d0*wt*(UL(:,i) + UR(:,i)) + (1.0d0 - wt)*UR(:,i)
+
+            ! A. Left (blended) state -> Jacobian A+
+            call cons_to_prim_single(Ubl, gamma, W_L)
             unL = W_L(2)*nx + W_L(3)*ny
             call compute_eigenvalues(unL, W_L(4), W_L(1), gamma, eps, lam, lp, lm)
-            
-            ! Geometric terms for Jacobian
             lt = 0.5d0 * (lp - lm)
             lh = 0.5d0 * (lp + lm - 2.0d0 * lam)
-            
-            ! Calculate Ho (Total Enthalpy)
-            ! ho = (E + p) / rho.  Note: UL(4) is E.
             call SWJacobians(lam, lh, lt, W_L(2), W_L(3), sqrt(gamma*W_L(4)/W_L(1)), &
-                             (UL(4,i) + W_L(4))/W_L(1), gamma, Ap(:,:,i), nx, ny)
+                             (Ubl(4) + W_L(4))/W_L(1), gamma, Ap(:,:,i), nx, ny)
 
-            ! B. Right State (UR is Conserved) -> Need Primitives for Jacobian A-
-            call cons_to_prim_single(UR(:,i), gamma, W_R)
-            
+            ! B. Right (blended) state -> Jacobian A-
+            call cons_to_prim_single(Ubr, gamma, W_R)
             unR = W_R(2)*nx + W_R(3)*ny
-            
-            ! Note: Negative eigenvalues logic is handled inside SWJacobians 
-            ! if you pass the generic eigenvalues, but usually, we calculate 
-            ! the negative split specifically. Assuming standard SW:
             call compute_eigenvalues_neg(unR, W_R(4), W_R(1), gamma, eps, lam, lp, lm)
-
             lt = 0.5d0 * (lp - lm)
             lh = 0.5d0 * (lp + lm - 2.0d0 * lam)
-
             call SWJacobians(lam, lh, lt, W_R(2), W_R(3), sqrt(gamma*W_R(4)/W_R(1)), &
-                             (UR(4,i) + W_R(4))/W_R(1), gamma, Am(:,:,i), nx, ny)
+                             (Ubr(4) + W_R(4))/W_R(1), gamma, Am(:,:,i), nx, ny)
 
-            ! C. Final Flux Summation
+            ! C. Final Flux Summation: unblended states, blended Jacobians
+            ! (same convention as MSW1)
             flux(:,i) = (matmul(Ap(:,:,i), UL(:,i)) + matmul(Am(:,:,i), UR(:,i))) * face%ss(i)
             
             ! Wall Boundary Overwrite (Momentum flux is just Pressure * Normal)

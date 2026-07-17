@@ -140,7 +140,6 @@ contains
         call gridconn(grid2d, ugrid2d, face2d, cconn2d)
         call faceconncart(grid2d, ugrid2d, face2d, fconn2d)
         call cell2cell(ugrid2d, face2d, cconn2d, fconn2d)
-        call build_ihop(ugrid2d, face2d, fconn2d, cconn2d)
 
         call extrude_3d(grid2d, 1, 1.0d0, ftype_i, ftype_j, zn_i, zn_j, &
                          grid3d, ftype_i3, ftype_j3, ftype_k3, zn_i3, zn_j3, zn_k3)
@@ -149,7 +148,6 @@ contains
         call gridconn3d(grid3d, ugrid3d, face3d, cconn3d)
         call faceconncart3d(grid3d, ugrid3d, face3d, fconn3d)
         call cell2cell3d(ugrid3d, face3d, cconn3d, fconn3d)
-        call build_ihop3d(ugrid3d, face3d, fconn3d, cconn3d)
 
         print '(A,I0,A,I0)', '  2D: nel=', ugrid2d%nel, '  nff=', ugrid2d%nff
         print '(A,I0,A,I0)', '  3D: nel=', ugrid3d%nel, '  nff=', ugrid3d%nff
@@ -198,16 +196,6 @@ contains
                         print '(A,2ES20.12)', '        ss 3D vs 2D: ', face3d%ss(f3), face2d%ss(f2)
                         print '(A,3ES16.8)',  '        n  3D (nx,ny,nz): ', face3d%nx(f3), face3d%ny(f3), face3d%nz(f3)
                         print '(A,2ES16.8)',  '        n  2D (nx,ny):    ', face2d%nx(f2), face2d%ny(f2)
-                        nfail = nfail + 1
-                    else if (any(face3d%ihop(:,:,f3) /= face2d%ihop(:,:,f2))) then
-                        ! same cell numbering in-plane (k=1 layer == the 2D
-                        ! numbering) means ihop's formulation flag AND hop
-                        ! cell index must match exactly, not just the flag
-                        print '(A,2I6)', '  BAD  ihop mismatch, f2,f3=', f2, f3
-                        print '(A,4I8)', '        3D ihop(1,1/2) hop(1,1/2): ', &
-                            face3d%ihop(1,1,f3), face3d%ihop(1,2,f3), face3d%ihop(2,1,f3), face3d%ihop(2,2,f3)
-                        print '(A,4I8)', '        2D ihop(1,1/2) hop(1,1/2): ', &
-                            face2d%ihop(1,1,f2), face2d%ihop(1,2,f2), face2d%ihop(2,1,f2), face2d%ihop(2,2,f2)
                         nfail = nfail + 1
                     else
                         nmatch_f = nmatch_f + 1

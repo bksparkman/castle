@@ -3,8 +3,9 @@ module grid_io
     implicit none
     public :: GridType, square_grid, ramp_grid
 
-    ! Number of conserved equations (2D Euler: rho, rho*u, rho*v, E).
-    ! A 3D extension adds rho*w -> change this to 5, nothing else.
+    ! Number of conserved equations for the 2D path (rho, rho*u, rho*v, E).
+    ! The 3D path uses its own ne3d = 5 (flux_inviscid_3d); the full
+    ! ne 4->5 unification is deferred (see flux3d.f90's module header).
     integer, parameter, public :: ne = 4
 
     ! Specific gas constant for air [J/(kg K)] — single source for the
@@ -42,24 +43,6 @@ module grid_io
         ! loop (Phase 3 Session 2) filter faces by family without depending
         ! on the post-sort block layout or the caller knowing Nx/Ny/Nz.
         integer, allocatable :: idir(:)
-        ! (2,2,nff): higher-order/second-neighbor element info per face, per
-        ! side (side=1 -> CL side, side=2 -> CR side; -1/absent for a
-        ! boundary face's missing CR side):
-        !   ihop(1,side,f) = gradient-formulation flag: 1 = a genuine
-        !                    interior "one more hop" cell exists (usable for
-        !                    a structured/higher-order reconstruction), 0 =
-        !                    that direction hits a domain boundary, caller
-        !                    must fall back to an unstructured/one-sided
-        !                    treatment (today, WLSQ -- see recon_muscl).
-        !   ihop(2,side,f) = the hop cell index when ihop(1,..)==1 (the
-        !                    replacement for the old CLL/CRR/CBB/CTT scheme,
-        !                    now stored per-face instead of per-cell since
-        !                    that's how it's actually consumed); -999 when
-        !                    ihop(1,..)==0.
-        ! Which formulation a "1" actually selects is not decided yet
-        ! (deliberately deferred -- only unstructured WLSQ gradients exist
-        ! today); the flag just records where a structured hop is available.
-        integer, allocatable :: ihop(:,:,:)
     end type face_t
 
 type :: cell_conn_t
@@ -400,7 +383,7 @@ contains
         real(8) :: sf
         integer :: i, j
         real(8) :: dtheta, theta_half, theta
-        real(8) :: rx_j, ry_j, R_ij
+        real(8) :: R_ij
         real(8) :: rfrac_num, rfrac_den
         real(8) :: router_x_j, router_y_j
         real(8) :: eps
@@ -629,7 +612,6 @@ contains
         implicit none
         type(GridType), intent(in)   :: grid
         type(grid_t), intent(out) :: ugrid
-        integer                      :: nn, nff, nel
         integer :: i, j, global_index, Nx, Ny
 
         Nx = grid%Nx
@@ -888,7 +870,6 @@ contains
         real(8), allocatable :: dx_j(:,:), dy_j(:,:), S_j(:,:), nx_j(:,:), ny_j(:,:), fcx_j(:,:), fcy_j(:,:)
         integer, intent(in)  :: ftype_i(:,:), ftype_j(:,:), zn_i(:,:), zn_j(:,:)
         integer :: idx(ugrid%nff), p, q, tmpi
-        real(8) :: tmpr
         ! Now create sorted copies
         real(8), allocatable :: ss2(:), nx2(:), ny2(:)
         real(8), allocatable :: xcf2(:,:)
@@ -1481,152 +1462,5 @@ contains
         end do
         close(23)
     end subroutine
-
-    ! Given cell c and one of its incident faces f_in (2D: 4 directions
-    ! L/R/B/T), find the cell one hop further in the same direction --
-    ! i.e. c's neighbor on the side opposite f_in. valid=1 iff that hop
-    ! lands on a genuine interior cell (checked via the ftype of the face
-    ! actually used for the hop, which is exactly the face cell2cell
-    ! already used to decide whether cconn%C*(c) is a real neighbor or a
-    ! boundary sentinel); valid=0 (c_opp=-999) at a domain boundary.
-    subroutine hop_across_2d(cconn, face, c, f_in, c_opp, valid)
-        implicit none
-        type(cell_conn_t), intent(in) :: cconn
-        type(face_t), intent(in) :: face
-        integer, intent(in) :: c, f_in
-        integer, intent(out) :: c_opp, valid
-        integer :: f_opp
-
-        if (cconn%faceL(c) == f_in) then
-            f_opp = cconn%faceR(c);  c_opp = cconn%CR(c)
-        else if (cconn%faceR(c) == f_in) then
-            f_opp = cconn%faceL(c);  c_opp = cconn%CL(c)
-        else if (cconn%faceB(c) == f_in) then
-            f_opp = cconn%faceT(c);  c_opp = cconn%CT(c)
-        else if (cconn%faceT(c) == f_in) then
-            f_opp = cconn%faceB(c);  c_opp = cconn%CB(c)
-        else
-            f_opp = -999;  c_opp = -999
-        end if
-
-        if (f_opp > 0) then
-            valid = merge(1, 0, face%ftype(f_opp) == 0)
-        else
-            valid = 0
-        end if
-        if (valid == 0) c_opp = -999
-    end subroutine hop_across_2d
-
-    ! 3D counterpart of hop_across_2d: same idea over all 6 directions
-    ! (adds K1/K2, mirroring B/T exactly as cell2cell3d does).
-    subroutine hop_across_3d(cconn, face, c, f_in, c_opp, valid)
-        implicit none
-        type(cell_conn_t), intent(in) :: cconn
-        type(face_t), intent(in) :: face
-        integer, intent(in) :: c, f_in
-        integer, intent(out) :: c_opp, valid
-        integer :: f_opp
-
-        if (cconn%faceL(c) == f_in) then
-            f_opp = cconn%faceR(c);  c_opp = cconn%CR(c)
-        else if (cconn%faceR(c) == f_in) then
-            f_opp = cconn%faceL(c);  c_opp = cconn%CL(c)
-        else if (cconn%faceB(c) == f_in) then
-            f_opp = cconn%faceT(c);  c_opp = cconn%CT(c)
-        else if (cconn%faceT(c) == f_in) then
-            f_opp = cconn%faceB(c);  c_opp = cconn%CB(c)
-        else if (cconn%faceK1(c) == f_in) then
-            f_opp = cconn%faceK2(c);  c_opp = cconn%CK2(c)
-        else if (cconn%faceK2(c) == f_in) then
-            f_opp = cconn%faceK1(c);  c_opp = cconn%CK1(c)
-        else
-            f_opp = -999;  c_opp = -999
-        end if
-
-        if (f_opp > 0) then
-            valid = merge(1, 0, face%ftype(f_opp) == 0)
-        else
-            valid = 0
-        end if
-        if (valid == 0) c_opp = -999
-    end subroutine hop_across_3d
-
-    ! Populates face%ihop for a 2D mesh: for each face, one hop beyond CL
-    ! (side 1) and, for interior faces, one hop beyond CR (side 2). This is
-    ! the direct replacement for the old (dead) CLL/CRR/FaceNeighbors
-    ! machinery, restated per-face instead of per-cell since that's how a
-    ! reconstruction scheme actually consumes it.
-    subroutine build_ihop(ugrid, face, fconn, cconn)
-        implicit none
-        type(grid_t), intent(in) :: ugrid
-        type(face_t), intent(inout) :: face
-        type(face_conn_t), intent(in) :: fconn
-        type(cell_conn_t), intent(in) :: cconn
-        integer :: i, nff, CL, CR, c_opp, valid, iu
-
-        nff = ugrid%nff
-        allocate(face%ihop(2,2,nff))
-        face%ihop(:,:,:) = 0
-        face%ihop(2,:,:) = -999
-
-        do i = 1, nff
-            CL = fconn%CL(i)
-            CR = fconn%CR(i)
-
-            call hop_across_2d(cconn, face, CL, i, c_opp, valid)
-            face%ihop(1,1,i) = valid
-            face%ihop(2,1,i) = c_opp
-
-            if (CR /= -1) then
-                call hop_across_2d(cconn, face, CR, i, c_opp, valid)
-                face%ihop(1,2,i) = valid
-                face%ihop(2,2,i) = c_opp
-            end if
-        end do
-
-        open(newunit=iu, file='ihop.dat', status='replace', action='write')
-        write(iu, '(A)') '   Face  form(CL) hop(CL)  form(CR) hop(CR)'
-        do i = 1, nff
-            write(iu, '(5I9)') i, face%ihop(1,1,i), face%ihop(2,1,i), face%ihop(1,2,i), face%ihop(2,2,i)
-        end do
-        close(iu)
-    end subroutine build_ihop
-
-    ! 3D counterpart of build_ihop, using hop_across_3d.
-    subroutine build_ihop3d(ugrid, face, fconn, cconn)
-        implicit none
-        type(grid_t), intent(in) :: ugrid
-        type(face_t), intent(inout) :: face
-        type(face_conn_t), intent(in) :: fconn
-        type(cell_conn_t), intent(in) :: cconn
-        integer :: i, nff, CL, CR, c_opp, valid, iu
-
-        nff = ugrid%nff
-        allocate(face%ihop(2,2,nff))
-        face%ihop(:,:,:) = 0
-        face%ihop(2,:,:) = -999
-
-        do i = 1, nff
-            CL = fconn%CL(i)
-            CR = fconn%CR(i)
-
-            call hop_across_3d(cconn, face, CL, i, c_opp, valid)
-            face%ihop(1,1,i) = valid
-            face%ihop(2,1,i) = c_opp
-
-            if (CR /= -1) then
-                call hop_across_3d(cconn, face, CR, i, c_opp, valid)
-                face%ihop(1,2,i) = valid
-                face%ihop(2,2,i) = c_opp
-            end if
-        end do
-
-        open(newunit=iu, file='ihop_3d.dat', status='replace', action='write')
-        write(iu, '(A)') '   Face  form(CL) hop(CL)  form(CR) hop(CR)'
-        do i = 1, nff
-            write(iu, '(5I9)') i, face%ihop(1,1,i), face%ihop(2,1,i), face%ihop(1,2,i), face%ihop(2,2,i)
-        end do
-        close(iu)
-    end subroutine build_ihop3d
 
 end module grid_io

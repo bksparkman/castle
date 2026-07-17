@@ -105,7 +105,6 @@ program check_viscflux3d
     call gridconn3d(grid3d, ugrid3d, face3d, cconn3d)
     call faceconncart3d(grid3d, ugrid3d, face3d, fconn3d)
     call cell2cell3d(ugrid3d, face3d, cconn3d, fconn3d)
-    call build_ihop3d(ugrid3d, face3d, fconn3d, cconn3d)
     call lsq_grad_setup3d(ugrid3d, face3d, fconn3d, lsq3d)
 
     allocate(BigU3d(ne3d, ugrid3d%nel), BigU_ghost3d(ne3d, ugrid3d%nff))

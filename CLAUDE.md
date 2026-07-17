@@ -65,7 +65,7 @@ architecture must not require a rewrite to add them:
   a verified match to any original — Stage 1 or later work touching `Flux2D.f90`
   should sanity-check it against the codebase's conventions rather than assume
   it's correct.
-- `input_params.f90` and `test.f90` are currently unused dead code (not called
-  from `main.f90`). `input_params.f90` also fails to compile standalone (forward
-  reference bug in a derived-type default initializer) — harmless while unused,
-  but flag it if a later stage starts using it.
+- `input_params.f90` is now live code: both drivers (`main.f90`, `main3d.f90`)
+  read all run parameters through its `read_input` namelist reader, and it
+  compiles cleanly as part of the normal build. (`test.f90` has been deleted.)
+  The stale note that it was dead code predates the Stage-2+ rework.

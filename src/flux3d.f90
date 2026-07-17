@@ -298,6 +298,18 @@ module flux_inviscid_3d
     ! BC ghost, per the caller -- see recon_muscl3d), compute the 3D MSW
     ! numerical flux via the eigensystem above. Mirrors the flux-loop half
     ! of MSW1_MUSCL (Flux2D.f90), extended to 5 equations / 3D normals.
+    !
+    ! MODIFIED Steger-Warming (the "M" in MSW1): the split Jacobians A+-
+    ! are evaluated at states blended toward the face average with the
+    ! pressure-gradient weight wt = 1/(1 + pgrad^2), exactly as the 2D
+    ! MSW1 (Flux2D.f90) does. In smooth flow (wt -> 1) both Jacobians see
+    ! the SAME average state, so the flux is nearly central -- this is
+    ! what keeps Steger-Warming's shear-layer dissipation under control;
+    ! across a shock (wt -> 0) it reverts to the fully one-sided split.
+    ! The 3D port originally omitted this blending (plain first-order SW),
+    ! which over-diffused wall boundary layers and inflated the flat-plate
+    ! skin friction by ~50% relative to the validated 2D solver on the
+    ! SAME grid (Phase 3 follow-up investigation).
     !----------------------------------------------------------------
     subroutine MSW1_flux3d(UL, UR, gamma, ugrid, face, flux, Ap, Am, eps0_in)
         implicit none
@@ -307,8 +319,9 @@ module flux_inviscid_3d
         real(8), intent(in), optional :: eps0_in
         real(8), intent(out)        :: flux(ne3d, ugrid%nff), Ap(ne3d,ne3d,ugrid%nff), Am(ne3d,ne3d,ugrid%nff)
 
-        real(8) :: W_L(ne3d), W_R(ne3d)
-        real(8) :: eps0, eps, lam, lp, lm, lt, lh, nx, ny, nz, unL, unR
+        real(8) :: W_L(ne3d), W_R(ne3d), Ubl(ne3d), Ubr(ne3d)
+        real(8) :: eps0, lam, lp, lm, lt, lh, nx, ny, nz, unL, unR
+        real(8) :: pgrad, wt
         integer :: i, nff
 
         nff = ugrid%nff
@@ -318,24 +331,34 @@ module flux_inviscid_3d
         do i = 1, nff
             nx = face%nx(i);  ny = face%ny(i);  nz = face%nz(i)
 
-            ! --- Left state -> A+ ---
+            ! Pressure-gradient blending weight from the unblended states
             call cons_to_prim_single3d(UL(:,i), gamma, W_L)
+            call cons_to_prim_single3d(UR(:,i), gamma, W_R)
+            pgrad = (W_R(5) - W_L(5)) / min(W_R(5), W_L(5))
+            wt = 1.0d0 / (1.0d0 + pgrad*pgrad)
+            Ubl(:) = 0.5d0*wt*(UL(:,i) + UR(:,i)) + (1.0d0 - wt)*UL(:,i)
+            Ubr(:) = 0.5d0*wt*(UL(:,i) + UR(:,i)) + (1.0d0 - wt)*UR(:,i)
+
+            ! --- Left (blended) state -> A+ ---
+            call cons_to_prim_single3d(Ubl, gamma, W_L)
             unL = W_L(2)*nx + W_L(3)*ny + W_L(4)*nz
             call compute_eigenvalues(unL, W_L(5), W_L(1), gamma, eps0, lam, lp, lm)
             lt = 0.5d0 * (lp - lm)
             lh = 0.5d0 * (lp + lm - 2.0d0 * lam)
             call SWJacobians3d(lam, lh, lt, W_L(2), W_L(3), W_L(4), sqrt(gamma*W_L(5)/W_L(1)), &
-                                (UL(5,i) + W_L(5))/W_L(1), gamma, Ap(:,:,i), nx, ny, nz)
+                                (Ubl(5) + W_L(5))/W_L(1), gamma, Ap(:,:,i), nx, ny, nz)
 
-            ! --- Right state -> A- ---
-            call cons_to_prim_single3d(UR(:,i), gamma, W_R)
+            ! --- Right (blended) state -> A- ---
+            call cons_to_prim_single3d(Ubr, gamma, W_R)
             unR = W_R(2)*nx + W_R(3)*ny + W_R(4)*nz
             call compute_eigenvalues_neg(unR, W_R(5), W_R(1), gamma, eps0, lam, lp, lm)
             lt = 0.5d0 * (lp - lm)
             lh = 0.5d0 * (lp + lm - 2.0d0 * lam)
             call SWJacobians3d(lam, lh, lt, W_R(2), W_R(3), W_R(4), sqrt(gamma*W_R(5)/W_R(1)), &
-                                (UR(5,i) + W_R(5))/W_R(1), gamma, Am(:,:,i), nx, ny, nz)
+                                (Ubr(5) + W_R(5))/W_R(1), gamma, Am(:,:,i), nx, ny, nz)
 
+            ! Flux uses the UNblended states (Jacobians carry the blend),
+            ! same as 2D MSW1.
             flux(:,i) = (matmul(Ap(:,:,i), UL(:,i)) + matmul(Am(:,:,i), UR(:,i))) * face%ss(i)
 
             ! Walls, slip (1, incl. the k=1/Nz+1 symmetry faces) or no-slip

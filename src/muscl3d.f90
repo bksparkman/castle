@@ -15,9 +15,8 @@ module recon_muscl3d
     ! at ~4-5x an equivalent WLSQ/central scheme at matched resolution.
     ! Replacing it with the same WLSQ-gradient architecture as 2D (instead
     ! of just retuning kappa) removes that gap at the source instead of
-    ! papering over it. face%ihop/build_ihop3d are left in grid_io.f90
-    ! (unused by this module now) since removing them is a separate,
-    ! larger cleanup out of this session's scope.
+    ! papering over it. (The face%ihop/build_ihop machinery that stencil
+    ! needed has since been removed from grid_io.f90 entirely.)
     !
     ! Reconstruction is done in primitive variables W = (rho,u,v,w,p) for
     ! the same reason as the 2D version: component-wise limiting of

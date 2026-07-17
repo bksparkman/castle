@@ -37,6 +37,7 @@ program FVM_Project
     real(8), allocatable :: r(:), u(:), v(:), velmag(:)
     real(8), allocatable :: E(:), p(:), c(:), ho(:)
     real(8), allocatable :: rho_residual(:), rho_residual_L2(:)
+    real(8)              :: res_eq(ne), res_ref(ne), res_ratio
     real(8), allocatable :: Ap(:,:,:), Am(:,:,:)
     real(8), allocatable :: deltaU(:,:)
     real(8), allocatable :: E_mat(:,:,:)
@@ -61,6 +62,7 @@ program FVM_Project
     unsteady = (sp%t_end > 0.0d0)
     laststep = .false.
     res_min  = -1.0d0
+    res_ref(:) = 0.0d0
 
     if (gp%gridflag == 1) then
         print *, 'calling square grid'
@@ -202,10 +204,10 @@ program FVM_Project
     print *, "Minimum cell volume is ", minval(ugrid%vol(:))
 
     print *, "---Beginning Iterations"
-    print *, " Iter           Time              dt             CFL          Residual"
-    print *, "-------     ------------     ------------     --------     ------------"
+    print *, " Iter           Time              dt             CFL         Residual(rho)     Res(all)/ref"
+    print *, "-------     ------------     ------------     --------     -------------     ------------"
 
-    call setup_implicit_bc(ugrid, face, fconn, cconn, E_mat)
+    call setup_implicit_bc(ugrid, face, E_mat)
 
     do iter = 1, sp%nstop
         BigU_old(:,:) = BigU(:,:)
@@ -272,6 +274,27 @@ program FVM_Project
             res_min = min(res_min, rho_residual_L2(iter))
         end if
 
+        ! Per-equation residual norms (same convention as the continuity
+        ! one above) and a convergence measure covering ALL equations.
+        ! The continuity residual alone is structurally blind to wall
+        ! shear (momentum/energy never enter it), and its iteration-1
+        ! value is exactly ZERO on uniform-freestream ICs (mass fluxes
+        ! balance at first order), so "res < 1e-6 * R(1)" could never
+        ! fire. Reference = per-equation max over the first 10 iterations.
+        do j = 1, ne
+            res_eq(j) = sqrt(sum(duex(j,:)**2 / ugrid%vol(:)))
+        end do
+        if (iter <= 10) res_ref(:) = max(res_ref(:), res_eq(:))
+        ! Equations whose reference residual is negligible next to the
+        ! largest one (e.g. a velocity component that is identically zero
+        ! for the case) carry only roundoff and are excluded, or their
+        ! noise floor would keep the ratio from ever converging.
+        res_ratio = 0.0d0
+        do j = 1, ne
+            if (res_ref(j) > 1.0d-12 * maxval(res_ref)) &
+                res_ratio = max(res_ratio, res_eq(j)/res_ref(j))
+        end do
+
         if (sp%tflag == 1) then
             ! Forward Euler
             do i = 1, nel
@@ -329,7 +352,7 @@ program FVM_Project
 
         if (sp%probflag == 4) write(ke_unit, '(2ES20.12)') time, total_ke(BigU)
 
-        print '(I8,4E17.8)', iter, time, dt, CFL, rho_residual_L2(iter)
+        print '(I8,5E17.8)', iter, time, dt, CFL, rho_residual_L2(iter), res_ratio
 
         ! Write output every nplot iterations
         if (mod(iter, sp%nplot) == 0 .or. iter == sp%nstop .or. laststep) then
@@ -350,8 +373,8 @@ program FVM_Project
                 exit
             end if
         else
-            if (rho_residual_L2(iter) < ((1.0d-6)*rho_residual_L2(1))) then
-                print *, 'Converged after ', iter, ' iterations.'
+            if (iter > 10 .and. res_ratio < 1.0d-6) then
+                print *, 'Converged after ', iter, ' iterations (all equations).'
                 exit
             end if
         end if

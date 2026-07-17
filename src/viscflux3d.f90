@@ -297,7 +297,6 @@ module flux_viscous_3d
     !------------------------------------------------------------------
     subroutine add_visc_jacobians3d(ugrid, face, fconn, BigU, BigU_ghost, gamma, &
                                     visc_law, mu0, Pr, Ap, Am)
-        use flux_viscous, only: viscosity
         type(grid_t), intent(in)    :: ugrid
         type(face_t),  intent(in)    :: face
         type(face_conn_t),  intent(in)    :: fconn

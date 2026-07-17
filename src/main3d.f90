@@ -1,6 +1,6 @@
 !======================================================================
 ! 3D solver driver (Phase 3 Session 4). Wires together the 3D pieces
-! built in Sessions 1-3 (extrude_3d/unwrapgrid3d/.../build_ihop3d,
+! built in Sessions 1-3 (extrude_3d/unwrapgrid3d/faceinfo3d/...,
 ! MUSCL_reconstruct_3d, MSW1_flux3d, viscFlux3d) plus this session's
 ! additions (cons2prim3d, initialize_Sod3d/TG3d, compute_timestep3d,
 ! the neq-generalized timestep.f90 implicit routines) into a runnable
@@ -58,6 +58,7 @@ program FVM_Project_3D
     real(8), allocatable :: r(:), u(:), v(:), w(:), velmag(:)
     real(8), allocatable :: E(:), p(:), c(:), ho(:)
     real(8), allocatable :: rho_residual(:), rho_residual_L2(:)
+    real(8)              :: res_eq(ne3d), res_ref(ne3d), res_ratio
     real(8), allocatable :: Ap(:,:,:), Am(:,:,:)
     real(8), allocatable :: deltaU(:,:)
     real(8), allocatable :: E_mat(:,:,:)
@@ -73,6 +74,7 @@ program FVM_Project_3D
     unsteady = (sp%t_end > 0.0d0)
     laststep = .false.
     res_min  = -1.0d0
+    res_ref(:) = 0.0d0
 
     if (gp%gridflag == 1) then
         call square_grid(grid2d, gp%Nx, gp%Ny, gp%Lx, gp%Ly, ftype_i, ftype_j, zn_i, zn_j)
@@ -182,8 +184,8 @@ program FVM_Project_3D
     call setup_implicit_bc3d(ugrid, face, E_mat)
 
     print *, '---Beginning Iterations'
-    print *, ' Iter           Time              dt             CFL          Residual'
-    print *, '-------     ------------     ------------     --------     ------------'
+    print *, ' Iter           Time              dt             CFL         Residual(rho)     Res(all)/ref'
+    print *, '-------     ------------     ------------     --------     -------------     ------------'
 
     do iter = 1, sp%nstop
         BigU_old(:,:) = BigU(:,:)
@@ -231,6 +233,27 @@ program FVM_Project_3D
             res_min = min(res_min, rho_residual_L2(iter))
         end if
 
+        ! Per-equation residual norms and an all-equation convergence
+        ! measure (see main.f90: the continuity residual alone is blind
+        ! to wall shear, and its iteration-1 value is exactly zero on
+        ! uniform-freestream ICs, so a 1e-6*R(1) test could never fire).
+        block
+            integer :: keq
+            do keq = 1, ne3d
+                res_eq(keq) = sqrt(sum(duex(keq,:)**2 / ugrid%vol(:)))
+            end do
+            if (iter <= 10) res_ref(:) = max(res_ref(:), res_eq(:))
+            ! Equations whose reference residual is negligible next to
+            ! the largest one (e.g. w-momentum on a 2D-degenerate case)
+            ! carry only roundoff and are excluded, or their noise floor
+            ! would keep the ratio from ever converging.
+            res_ratio = 0.0d0
+            do keq = 1, ne3d
+                if (res_ref(keq) > 1.0d-12 * maxval(res_ref)) &
+                    res_ratio = max(res_ratio, res_eq(keq)/res_ref(keq))
+            end do
+        end block
+
         if (sp%tflag == 1) then
             do i = 1, nel
                 BigU(:,i) = BigU(:,i) + dt / ugrid%vol(i) * duex(:,i)
@@ -273,7 +296,7 @@ program FVM_Project_3D
         time = time + dt
         if (sp%probflag == 4) write(ke_unit, '(3ES20.12)') time, total_ke(BigU), maxval(abs(BigU(4,:)/BigU(1,:)))
 
-        print '(I8,4E17.8)', iter, time, dt, CFL, rho_residual_L2(iter)
+        print '(I8,5E17.8)', iter, time, dt, CFL, rho_residual_L2(iter), res_ratio
 
         if (unsteady) then
             if (laststep) then
@@ -281,8 +304,8 @@ program FVM_Project_3D
                 exit
             end if
         else
-            if (rho_residual_L2(iter) < ((1.0d-6)*rho_residual_L2(1))) then
-                print *, 'Converged after ', iter, ' iterations.'
+            if (iter > 10 .and. res_ratio < 1.0d-6) then
+                print *, 'Converged after ', iter, ' iterations (all equations).'
                 exit
             end if
         end if

@@ -333,7 +333,6 @@ module timestep
         real(8), allocatable :: al(:,:,:), bl(:,:,:), cl(:,:,:), rl(:,:), xl(:,:)
         integer, allocatable :: cell_at(:,:,:)
         integer :: nlin, npt, nk, c, f, k, il, ik, j, nbr
-        real(8) :: Sfv
         logical :: has_k
 
         ! The 2D grid pipeline's gridconn never allocates faceK1/faceK2

@@ -135,7 +135,7 @@ contains
 
         real(8) :: aL, aR, ps, us, pold, fL, fR, dfL, dfR, change
         real(8) :: g1, g2, g3, g4, g5, g6, g7
-        real(8) :: SL, SR, SHL, STL, SHR, STR, aSL, aSR, rhoSL, rhoSR, a
+        real(8) :: SL, SR, SHL, STL, SHR, STR, aSL, aSR, a
         integer :: it
         integer, parameter :: itmax = 100
         real(8), parameter :: tol = 1.0d-12
