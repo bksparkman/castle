@@ -21,7 +21,7 @@ module recon_muscl3d
     ! Reconstruction is done in primitive variables W = (rho,u,v,w,p) for
     ! the same reason as the 2D version: component-wise limiting of
     ! conserved variables does not guarantee p > 0 near shocks.
-    use grid_io
+    use mesh_types
     use flux_inviscid_3d, only: ne3d, cons_to_prim_single3d, prim2cons3d
     use grad_lsq3d
     use recon_muscl, only: limiter
