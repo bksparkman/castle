@@ -37,7 +37,7 @@
 ! the M contraction), 2 = full Navier-Stokes (full 3-component gradient).
 !======================================================================
 module flux_viscous_3d
-    use grid_io
+    use mesh_types
     use flux_inviscid_3d, only: ne3d
     use flux_viscous, only: viscosity
     use grad_lsq3d
