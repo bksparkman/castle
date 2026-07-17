@@ -19,7 +19,7 @@
 ! any rank 1-3.
 !======================================================================
 module grad_lsq3d
-    use grid_io
+    use mesh_types
     implicit none
 
     integer, parameter, public :: ngdim3 = 3
