@@ -7,24 +7,44 @@
 !
 ! dy1=2e-5 matches the validated 2D case's near-wall spacing exactly
 ! (y+ < 0.05 across the plate, confirmed comfortably inside the viscous
-! sublayer -- not the limiting factor). CFL_max=1000 with CFL_growth=
-! 1.05 was found empirically stable and far more efficient than a flat
-! or lightly-ramped CFL for this problem.
+! sublayer -- not the limiting factor). Nx/Ny do NOT match 2D's plate.nml
+! (3D: 100x150 vs 2D: 200x120 -- only dy1 was matched for 3D compute
+! tractability), and the 2D reference run uses explicit tflag=3 while
+! this uses implicit tflag=2 (same fixed point, see below, but not an
+! identical integrator) -- a truly matched-resolution A/B is still open
+! if tighter quantitative agreement is ever needed. CFL_max=1000 with
+! CFL_growth=1.05 was found empirically stable and far more efficient
+! than a flat or lightly-ramped CFL for this problem.
 !
 ! Convergence note: this problem's boundary layer needs many flow-
 ! through times (Lx/u_inf = 2.88e-4 s) to fully develop from the
-! uniform-freestream IC -- a low DENSITY residual is not sufficient
-! evidence of convergence; watch the simulated `time` in the solver's
-! iteration printout instead. At this nstop, the run reaches ~59
-! flow-through times and gives Cf/Cf_Blasius ~ 1.55 over x in
-! (0.2,0.45) (2D's matching case gives ~0.9-1.15) -- monotonically
-! closing as flow-through count increases across multiple independent
-! runs/resolutions/CFL schedules, but not yet fully converged to the
-! 2D-matching value. Not a known bug (extensively investigated: ruled
-! out gradient scheme, implicit Jacobians, wall-flux formulas, grid
-! resolution/y+) -- flagged as an open convergence item for whoever
-! revisits this, likely worth much larger nstop or (once available)
-! MPI-parallelized wall-clock budget.
+! uniform-freestream IC -- a low DENSITY residual is NOT sufficient
+! evidence of convergence, and not just as a rule of thumb: the printed
+! rho_residual_L2 (main3d.f90) is built ONLY from duex(1,:), the
+! continuity residual -- momentum/energy residuals never enter it, so
+! it is structurally blind to wall-shear convergence. Watch the
+! simulated `time` in the iteration printout (or Cf itself) instead.
+! At this nstop the run reaches ~59 flow-through times and gives
+! Cf/Cf_Blasius ~ 1.55 over x in (0.2,0.45) (2D's case gives ~0.9-1.15)
+! -- monotonically closing as flow-through count increases across
+! multiple independent runs/resolutions/CFL schedules, consistent with
+! the boundary layer's viscous diffusion timescale (~25 flow-throughs
+! per diffusion time here; a fully steady BL needs several diffusion
+! times, i.e. very roughly O(75-150) flow-throughs total) -- but not
+! yet fully converged to the 2D-matching value at this nstop.
+!
+! Not a bug: extensively investigated (gradient scheme, implicit
+! Jacobians, wall-flux formulas on the real stretched mesh, grid
+! resolution/y+, and independently re-reviewed by a second model) with
+! no defect found. The DPLR fixed point is provably the true nonlinear
+! steady state regardless of CFL/kmax_imp/the i-k lagging approximation
+! (those affect only convergence rate, not where it converges to: at a
+! fixed point deltaU=0 => rhs=duex => the tridiagonal solve forces
+! duex=0 for every equation) -- so "silently converged to a wrong
+! answer at high CFL" is not possible here. Flagged as an open
+! convergence-budget item for whoever revisits this: needs much larger
+! nstop, a momentum/energy-aware convergence monitor, or (once
+! available) an MPI-parallelized wall-clock budget.
 &grid_nml
   gridflag = 4
   Nx = 100, Ny = 150, Nz = 3
