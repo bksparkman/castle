@@ -26,7 +26,7 @@
 !     call lsq_grad_scalar(ugrid, face, fconn, lsq, f, grad)  ! per field
 !======================================================================
 module grad_lsq
-    use grid_io
+    use mesh_types
     implicit none
 
     ! Spatial dimensions of the gradient (3D: 3, plus dz terms below).
