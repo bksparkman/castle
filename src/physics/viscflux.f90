@@ -50,7 +50,7 @@
 !     CL/CR signs as for any face flux).
 !======================================================================
 module flux_viscous
-    use grid_io
+    use mesh_types
     use grad_lsq
     implicit none
 
