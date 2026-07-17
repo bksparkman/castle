@@ -1,8 +1,7 @@
 module flux_inviscid
-    use grid_io            ! <-- gives grid_t, face_t, face_conn_t
-    use grad_lsq           ! <-- grad_work_t (MUSCL slopes)
+    use mesh_types          ! <-- gives grid_t, face_t, face_conn_t
+    use grad_lsq            ! <-- grad_work_t (MUSCL slopes)
     use recon_muscl
-    use initial_cond
     implicit none
 
     contains
