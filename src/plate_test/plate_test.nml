@@ -1,0 +1,30 @@
+! 3D implicit viscous flat plate -- exercises the newly-built
+! add_visc_jacobians3d LHS Jacobians (Session 4). Same grid/physics as
+! plate_3d.nml, but tflag=2 (DPLR line relaxation) with a conservative
+! CFL ramp (matching what proved stable for the inviscid 3D ramp case,
+! since 3D line relaxation lags two off-line directions instead of 2D's
+! one and needs a lower max CFL for a given kmax_imp).
+&grid_nml
+  gridflag = 4
+  Nx = 100, Ny = 150, Nz = 3
+  Lx = 0.5, Ly = 0.15, Lz = 0.1
+  dy1 = 2E-5
+/
+&solver_nml
+  probflag = 1
+  tflag = 2
+  iflux = 1, lim = 0
+  ivisc = 2
+  eps0 = 0.02
+  nstop = 20000, nplot = 1000
+  CFL = 1.0, CFL_max = 1000.0, CFL_growth = 1.05
+  t_end = -1.0
+/
+&flow_nml
+  M = 5.0
+  gamma = 1.4
+  r0 = 0.005
+  P0 = 430.5
+  visc_law = 1
+  Prandtl = 0.71
+/
