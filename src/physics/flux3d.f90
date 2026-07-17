@@ -9,7 +9,7 @@ module flux_inviscid_3d
     ! (initial_cond.f90, timestep.f90, viscflux.f90, main.f90), which are
     ! out of scope for this session. The full ne: 4->5 migration is
     ! deferred to the "wire 3D into main.f90" session.
-    use grid_io
+    use mesh_types
     use flux_inviscid, only: compute_eigenvalues, compute_eigenvalues_neg
     implicit none
 
