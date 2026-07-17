@@ -1,16 +1,15 @@
 module grid_io
+    ! Structured grid GENERATORS (square_grid, ramp_grid, cylinder_grid,
+    ! extrude_3d, gridconn, cell2cell, faceinfo, ...) plus the structured-
+    ! only cell_conn_t connectivity type. The core mesh/state container
+    ! types (grid_t, face_t, face_conn_t) and shared constants (ne, Rgas)
+    ! live in mesh_types.f90 (Phase 4 extraction) and are re-exported here
+    ! by use-association so every existing `use grid_io` call site keeps
+    ! seeing them unchanged.
     use geometry, only: quad_cell_volume, hex_cell_volume, quad_face_geom
+    use mesh_types
     implicit none
     public :: GridType, square_grid, ramp_grid
-
-    ! Number of conserved equations for the 2D path (rho, rho*u, rho*v, E).
-    ! The 3D path uses its own ne3d = 5 (flux_inviscid_3d); the full
-    ! ne 4->5 unification is deferred (see flux3d.f90's module header).
-    integer, parameter, public :: ne = 4
-
-    ! Specific gas constant for air [J/(kg K)] — single source for the
-    ! EOS T = P/(rho*Rgas) (was hardcoded as 287 in several places).
-    real(8), parameter, public :: Rgas = 287.0d0
 
     !====================
     ! Derived type for grid data
@@ -24,27 +23,6 @@ module grid_io
         ! integer, allocatable :: ftype(:,:)
     end type GridType
 
-    type :: grid_t
-        integer :: nn, nff, nel, nif, nbf
-        real(8), allocatable :: xce(:,:)   ! (3,nel): cell centroid; row 3 (z) is 0 for 2D grids
-        real(8), allocatable :: vol(:)     ! (nel): cell volumes
-        integer, allocatable :: ic(:), jc(:), kc(:) ! (nel): i,j,k indices of cells; kc==1 for 2D
-    end type grid_t
-
-    type :: face_t
-        real(8), allocatable :: ss(:)        ! face measure: length in 2D, area in 3D
-        real(8), allocatable :: nx(:), ny(:), nz(:) ! face normal components; nz==0 for 2D
-        real(8), allocatable :: xcf(:,:)      ! (3,nff): face centroid; row 3 (z) is 0 for 2D
-        integer, allocatable :: zn(:)         ! Which zone the boundary is on
-        integer, allocatable :: ftype(:)         ! What type of boundary condition should be applied to faces at this zone
-        integer, allocatable :: orig_id(:)
-        ! Face family: 1 = i-direction, 2 = j-direction, 3 = k-direction
-        ! (k only exists in 3D). Lets a direction-explicit reconstruction
-        ! loop (Phase 3 Session 2) filter faces by family without depending
-        ! on the post-sort block layout or the caller knowing Nx/Ny/Nz.
-        integer, allocatable :: idir(:)
-    end type face_t
-
 type :: cell_conn_t
         integer, allocatable :: global_index(:)
         ! First neighbor faces (L/R: i-direction, B/T: j-direction, K1/K2: k-direction)
@@ -52,10 +30,6 @@ type :: cell_conn_t
         ! First neighbor cells
         integer, allocatable :: CL(:), CR(:), CB(:), CT(:), CK1(:), CK2(:)
     end type cell_conn_t
-
-    type :: face_conn_t
-        integer, allocatable :: face_index(:), CL(:), CR(:)
-    end type face_conn_t
 
     !====================================================================
     ! Structured 3D grid container (mirrors GridType, extruded in k).

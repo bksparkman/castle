@@ -10,41 +10,49 @@ $FFLAGS = @("-O2", "-ffree-line-length-none")
 $Build = "build"
 
 # Order matters: each file only after the modules it "use"s.
-#   geometry      -> (no deps)
-#   grid_io       -> geometry (quad_cell_volume)
-#   input_params  -> grid_io (Rgas)
-#   initial_cond  -> grid_io
-#   gradient      -> grid_io (module grad_lsq)
-#   viscflux      -> grid_io, gradient (module flux_viscous)
-#   muscl         -> grid_io, gradient (module recon_muscl)
-#   Flux2D        -> grid_io, gradient, muscl, initial_cond (module flux_inviscid)
-#   flux3d        -> grid_io, Flux2D (module flux_inviscid_3d)
-#   timestep      -> grid_io, Flux2D, viscflux, flux3d (module timestep)
-#   postpar       -> grid_io, Flux2D
+#   physics/mesh_types -> (no deps)
+#   geometry           -> (no deps)
+#   grid_io            -> geometry (quad_cell_volume), physics/mesh_types
+#   input_params       -> grid_io (Rgas)
+#   initial_cond       -> grid_io
+#   physics/gradient   -> physics/mesh_types (module grad_lsq)
+#   physics/viscflux   -> physics/mesh_types, physics/gradient (module flux_viscous)
+#   physics/muscl      -> physics/mesh_types, physics/gradient (module recon_muscl)
+#   physics/Flux2D     -> physics/mesh_types, physics/gradient, physics/muscl (module flux_inviscid)
+#   physics/flux3d     -> physics/mesh_types, physics/Flux2D (module flux_inviscid_3d)
+#   physics/timestep   -> physics/mesh_types, physics/Flux2D, physics/viscflux, physics/flux3d (module timestep)
+#   timestep_lines     -> grid_io, physics/Flux2D (module timestep_lines; dplr_lines line relaxation)
+#   postpar            -> grid_io, physics/Flux2D
+#
+# src/physics/ is the shared physics layer (Phase 4): topology-agnostic,
+# no dependency on grid_io.f90's structured grid GENERATORS. It moves to
+# PINUS verbatim.
 $CommonSources = @(
+    "physics/mesh_types.f90",
     "geometry.f90",
     "grid_io.f90",
     "input_params.f90",
     "initial_cond.f90",
-    "gradient.f90",
-    "viscflux.f90",
-    "muscl.f90",
-    "Flux2D.f90",
-    "flux3d.f90",
-    "timestep.f90",
+    "physics/gradient.f90",
+    "physics/viscflux.f90",
+    "physics/muscl.f90",
+    "physics/Flux2D.f90",
+    "physics/flux3d.f90",
+    "physics/timestep.f90",
+    "timestep_lines.f90",
     "postpar.f90"
 )
 
 # 3D-only sources (Phase 3), each after the common modules it uses:
-#   grad_lsq3d     -> grid_io (module grad_lsq3d, 3D WLSQ gradient)
-#   muscl3d        -> flux3d, muscl, grad_lsq3d (module recon_muscl3d)
-#   viscflux3d     -> flux3d, viscflux (module flux_viscous_3d)
-#   initial_cond3d -> flux3d (module initial_cond_3d)
-#   postpar3d      -> flux3d, postpar (module postpar_3d)
+#   physics/grad_lsq3d -> physics/mesh_types (module grad_lsq3d, 3D WLSQ gradient)
+#   physics/muscl3d    -> physics/flux3d, physics/muscl, physics/grad_lsq3d (module recon_muscl3d)
+#   physics/viscflux3d -> physics/flux3d, physics/viscflux (module flux_viscous_3d)
+#   initial_cond3d     -> physics/flux3d (module initial_cond_3d)
+#   postpar3d          -> physics/flux3d, postpar (module postpar_3d)
 $Sources3D = @(
-    "grad_lsq3d.f90",
-    "muscl3d.f90",
-    "viscflux3d.f90",
+    "physics/grad_lsq3d.f90",
+    "physics/muscl3d.f90",
+    "physics/viscflux3d.f90",
     "initial_cond3d.f90",
     "postpar3d.f90"
 )
@@ -53,7 +61,8 @@ New-Item -ItemType Directory -Force -Path $Build | Out-Null
 
 function Compile-One($f) {
     Write-Host "  $f"
-    $obj = Join-Path $Build ($f -replace '\.f90$', '.o')
+    $leaf = Split-Path $f -Leaf
+    $obj = Join-Path $Build ($leaf -replace '\.f90$', '.o')
     & $FC @FFLAGS -J $Build -I $Build -c $f -o $obj
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Compilation failed on $f" -ForegroundColor Red
