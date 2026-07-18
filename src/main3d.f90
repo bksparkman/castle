@@ -22,6 +22,7 @@ program FVM_Project_3D
     use mpi
     use mpi_domain
     use halo_exchange
+    use checkpoint_io
     use grid_io
     use input_params
     use initial_cond_3d
@@ -81,6 +82,7 @@ program FVM_Project_3D
     integer              :: i, iter
     real(8)              :: th, ct, st, xr, yr
     integer              :: ke_unit
+    integer              :: iter_restart, iter_final
 
     call MPI_Init(ierr)
     call read_input(gp, sp, fp, mp)
@@ -212,7 +214,16 @@ program FVM_Project_3D
     flux_v(:,:) = 0.0d0
     E_mat(:,:,:) = 0.0d0
 
-    if (sp%probflag == 0) then
+    if (sp%do_restart) then
+        ! Every rank independently reads the whole global checkpoint and
+        ! slices out its own owned+ghost window (see checkpoint_io.f90's
+        ! header) -- this rank's decomposition (iw0_i/j/k) can differ from
+        ! whatever wrote the file, that's the whole point of addressing
+        ! the checkpoint by global position rather than by rank.
+        call read_checkpoint_cgns(sp%checkpoint_file, ne3d, gp%Nx, gp%Ny, gp%Nz, &
+                                  iw0_i, iw0_j, iw0_k, ugrid, BigU, time, iter_restart)
+        print *, 'Restarted from ', trim(sp%checkpoint_file), '  t=', time, ' iter=', iter_restart
+    elseif (sp%probflag == 0) then
         call initialize_Sod3d(ugrid, BigU, fp%gamma, fp%rhoL, fp%uL, fp%PL, &
                               fp%rhoR, fp%uR, fp%PR, fp%xsplit, gp%rot_angle)
     elseif (sp%probflag == 4) then
@@ -426,17 +437,30 @@ program FVM_Project_3D
         if (unsteady) then
             if (laststep) then
                 print *, 'Reached t_end =', sp%t_end, ' after ', iter, ' steps.'
+                iter_final = iter
                 exit
             end if
         else
             if (iter > 10 .and. res_ratio < 1.0d-6) then
                 print *, 'Converged after ', iter, ' iterations (all equations).'
+                iter_final = iter
                 exit
             end if
         end if
+        iter_final = iter
     end do
 
     if (sp%probflag == 4) close(ke_unit)
+
+    ! Checkpoint at the end of every run (gather-to-rank-0 CGNS; see
+    ! checkpoint_io.f90). This single "always write at the end" hook is
+    ! also how mid-run checkpointing works: a run capped by a smaller
+    ! nstop writes its checkpoint at that earlier point, and restarting
+    ! from it continues the SAME simulation.
+    call write_checkpoint_cgns(sp%checkpoint_file, dom, ne3d, gp%Nx, gp%Ny, gp%Nz, &
+                               iw0_i, iw0_j, iw0_k, &
+                               i0loc_i, i1loc_i, i0loc_j, i1loc_j, i0loc_k, i1loc_k, &
+                               grid3d%x, grid3d%y, grid3d%z, ugrid, BigU, time, iter_final)
 
     call cons2prim3d(BigU, fp%gamma, ugrid, r, u, v, w, velmag, E, p, c, ho)
     Vprim(1,:) = r;  Vprim(2,:) = u;  Vprim(3,:) = v;  Vprim(4,:) = w;  Vprim(5,:) = p

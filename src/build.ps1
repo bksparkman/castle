@@ -60,6 +60,9 @@ $CommonSources = @(
 #                          block decomposition + owned-mask helper)
 #   halo_exchange      -> `use mpi`, mpi_domain, physics/mesh_types
 #                          (module halo_exchange, Phase 5 Session 1 step 5)
+#   checkpoint_io      -> `use mpi`, `use cgns`, mpi_domain, physics/mesh_types
+#                          (module checkpoint_io, gather-to-rank-0 CGNS
+#                          restart/checkpoint I/O)
 $Sources3D = @(
     "physics/grad_lsq3d.f90",
     "physics/muscl3d.f90",
@@ -67,7 +70,8 @@ $Sources3D = @(
     "initial_cond3d.f90",
     "postpar3d.f90",
     "mpi_domain.f90",
-    "halo_exchange.f90"
+    "halo_exchange.f90",
+    "checkpoint_io.f90"
 )
 
 New-Item -ItemType Directory -Force -Path $Build | Out-Null
@@ -108,7 +112,7 @@ Write-Host "Build succeeded -> fvm_solver.exe" -ForegroundColor Green
 Write-Host "Compiling 3D modules..."
 $Objects3D = @()
 foreach ($f in $Sources3D) {
-    if ($f -eq "mpi_domain.f90" -or $f -eq "halo_exchange.f90") {
+    if ($f -eq "mpi_domain.f90" -or $f -eq "halo_exchange.f90" -or $f -eq "checkpoint_io.f90") {
         $Objects3D += Compile-One $f -MPI
     } else {
         $Objects3D += Compile-One $f
@@ -119,7 +123,7 @@ Write-Host "Compiling 3D driver..."
 $Main3DObj = Compile-One "main3d.f90" -MPI
 
 Write-Host "Linking fvm_solver3d.exe..."
-& $FC @FFLAGS -J $Build -I $Build @CommonObjects @Objects3D $Main3DObj -o "fvm_solver3d.exe" -L $MPI_LIB -lmsmpi
+& $FC @FFLAGS -J $Build -I $Build @CommonObjects @Objects3D $Main3DObj -o "fvm_solver3d.exe" -L $MPI_LIB -lmsmpi -lcgns
 if ($LASTEXITCODE -ne 0) {
     Write-Host "Linking failed (fvm_solver3d.exe)" -ForegroundColor Red
     exit 1

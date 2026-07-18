@@ -38,6 +38,9 @@ module input_params
         real(8) :: CFL_max  = -1.0d0    ! ramp target; <= 0 means "no ramp, hold CFL"
         real(8) :: CFL_growth = 1.1d0   ! geometric CFL ramp factor per iteration
         real(8) :: CFL_ser  = 0.0d0     ! > 0: residual-based CFL bound (SER), CFL <= CFL_ser*CFL*R1/Ri
+        ! CGNS checkpoint/restart (3D driver only)
+        logical :: do_restart     = .false.       ! .true.: load initial state from checkpoint_file instead of the IC
+        character(len=256) :: checkpoint_file = 'checkpoint.cgns'
     end type SolverParams
 
     ! MPI process-grid shape (Phase 5 Session 1, 3D driver only). Each
@@ -184,6 +187,8 @@ contains
         integer :: imeth, kmax_imp
         real(8) :: eps0
         real(8) :: CFL, t_end, CFL_max, CFL_growth, CFL_ser
+        logical :: do_restart
+        character(len=256) :: checkpoint_file
         real(8) :: M, gamma, r0, P0
         integer :: visc_law
         real(8) :: mu0, Prandtl
@@ -192,7 +197,7 @@ contains
         namelist /grid_nml/   gridflag, Nx, Ny, Nz, Lx, Ly, Lz, rampangle, Rcyl, Rox, Roy, &
                               theta_cyl, stretchFactor, dy1, rot_angle
         namelist /solver_nml/ probflag, tflag, iuem, lim, iflux, ivisc, nstop, nplot, eps0, CFL, t_end, &
-                              imeth, kmax_imp, CFL_max, CFL_growth, CFL_ser
+                              imeth, kmax_imp, CFL_max, CFL_growth, CFL_ser, do_restart, checkpoint_file
         namelist /flow_nml/   M, gamma, r0, P0, visc_law, mu0, Prandtl, &
                               rhoL, uL, PL, rhoR, uR, PR, xsplit
         namelist /mpi_nml/    nprocs_i, nprocs_j, nprocs_k
@@ -209,6 +214,7 @@ contains
         nstop = sp%nstop; nplot = sp%nplot; eps0 = sp%eps0; CFL = sp%CFL; t_end = sp%t_end
         imeth = sp%imeth; kmax_imp = sp%kmax_imp
         CFL_max = sp%CFL_max; CFL_growth = sp%CFL_growth; CFL_ser = sp%CFL_ser
+        do_restart = sp%do_restart; checkpoint_file = sp%checkpoint_file
 
         M = fp%M; gamma = fp%gamma; r0 = fp%r0; P0 = fp%P0
         visc_law = fp%visc_law; mu0 = fp%mu0; Prandtl = fp%Prandtl
@@ -252,6 +258,7 @@ contains
         sp%nstop = nstop; sp%nplot = nplot; sp%eps0 = eps0; sp%CFL = CFL; sp%t_end = t_end
         sp%imeth = imeth; sp%kmax_imp = kmax_imp
         sp%CFL_growth = CFL_growth; sp%CFL_ser = CFL_ser
+        sp%do_restart = do_restart; sp%checkpoint_file = checkpoint_file
         ! CFL_max <= 0 means "no ramp": hold the starting CFL
         if (CFL_max > 0.0d0) then
             sp%CFL_max = CFL_max

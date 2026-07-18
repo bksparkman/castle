@@ -1,0 +1,24 @@
+! Same as sod_3d_deg_ckpt1.nml (interrupted at nstop=300) but run under
+! a 2-rank i-split, to validate restarting on a DIFFERENT rank count
+! (see sod_3d_deg_ckpt2.nml, which restarts serially).
+&grid_nml
+  gridflag = 1
+  Nx = 400, Ny = 1, Nz = 1
+  Lx = 1.0, Ly = 0.0025, Lz = 1.0
+/
+&solver_nml
+  probflag = 0
+  tflag = 1, iflux = 1
+  nstop = 300, nplot = 200
+  CFL = 0.8
+  t_end = 0.2
+/
+&flow_nml
+  gamma = 1.4
+  rhoL = 1.0,   uL = 0.0, PL = 1.0
+  rhoR = 0.125, uR = 0.0, PR = 0.1
+  xsplit = 0.5
+/
+&mpi_nml
+  nprocs_i = 2, nprocs_j = 1, nprocs_k = 1
+/
