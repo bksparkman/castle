@@ -172,12 +172,7 @@ program FVM_Project_3D
     call lsq_grad_setup3d(ugrid, face, fconn, lsq3d)
 
     nel = ugrid%nel
-    allocate(ugrid%owned(nel))
-    do i = 1, nel
-        ugrid%owned(i) = (ugrid%ic(i) >= i0loc_i .and. ugrid%ic(i) <= i1loc_i) .and. &
-                          (ugrid%jc(i) >= i0loc_j .and. ugrid%jc(i) <= i1loc_j) .and. &
-                          (ugrid%kc(i) >= i0loc_k .and. ugrid%kc(i) <= i1loc_k)
-    end do
+    call compute_owned_mask(ugrid, i0loc_i, i1loc_i, i0loc_j, i1loc_j, i0loc_k, i1loc_k)
     nel_owned = count(ugrid%owned)
 
     print *, 'Rank', dom%rank, ' of', dom%nprocs, ' coords=', dom%coords, &

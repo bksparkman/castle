@@ -55,15 +55,19 @@ $CommonSources = @(
 #   physics/viscflux3d -> physics/flux3d, physics/viscflux (module flux_viscous_3d)
 #   initial_cond3d     -> physics/flux3d (module initial_cond_3d)
 #   postpar3d          -> physics/flux3d, postpar (module postpar_3d)
-#   mpi_domain         -> `use mpi` only (module mpi_domain, Phase 5 Session 1
-#                          Cartesian communicator + 1D block decomposition)
+#   mpi_domain         -> `use mpi`, physics/mesh_types (module mpi_domain,
+#                          Phase 5 Session 1 Cartesian communicator + 1D
+#                          block decomposition + owned-mask helper)
+#   halo_exchange      -> `use mpi`, mpi_domain, physics/mesh_types
+#                          (module halo_exchange, Phase 5 Session 1 step 5)
 $Sources3D = @(
     "physics/grad_lsq3d.f90",
     "physics/muscl3d.f90",
     "physics/viscflux3d.f90",
     "initial_cond3d.f90",
     "postpar3d.f90",
-    "mpi_domain.f90"
+    "mpi_domain.f90",
+    "halo_exchange.f90"
 )
 
 New-Item -ItemType Directory -Force -Path $Build | Out-Null
@@ -104,7 +108,7 @@ Write-Host "Build succeeded -> fvm_solver.exe" -ForegroundColor Green
 Write-Host "Compiling 3D modules..."
 $Objects3D = @()
 foreach ($f in $Sources3D) {
-    if ($f -eq "mpi_domain.f90") {
+    if ($f -eq "mpi_domain.f90" -or $f -eq "halo_exchange.f90") {
         $Objects3D += Compile-One $f -MPI
     } else {
         $Objects3D += Compile-One $f

@@ -13,6 +13,7 @@ module mpi_domain
     ! (kept outside this module so a caller that needs other MPI setup
     ! first, e.g. error handlers, is free to sequence it).
     use mpi
+    use mesh_types, only: grid_t
     implicit none
 
     type :: mpi_domain_t
@@ -117,5 +118,26 @@ contains
         iw0 = max(1,        i0_owned - nlo_ghost)
         iw1 = min(N_global, i1_owned + nhi_ghost)
     end subroutine decompose_1d
+
+    !------------------------------------------------------------------
+    ! Allocate and fill ugrid%owned from the three directions' LOCAL
+    ! (window-relative) owned-index bounds, i.e. decompose_1d's
+    ! i0_owned/i1_owned shifted by that direction's window start
+    ! (iw0-1). Shared by main3d.f90 and check_halo_exchange.f90 so the
+    ! ownership definition can't drift between the solver and its
+    ! standalone validator.
+    !------------------------------------------------------------------
+    subroutine compute_owned_mask(ugrid, i0loc, i1loc, j0loc, j1loc, k0loc, k1loc)
+        type(grid_t), intent(inout) :: ugrid
+        integer, intent(in) :: i0loc, i1loc, j0loc, j1loc, k0loc, k1loc
+        integer :: c
+
+        allocate(ugrid%owned(ugrid%nel))
+        do c = 1, ugrid%nel
+            ugrid%owned(c) = (ugrid%ic(c) >= i0loc .and. ugrid%ic(c) <= i1loc) .and. &
+                              (ugrid%jc(c) >= j0loc .and. ugrid%jc(c) <= j1loc) .and. &
+                              (ugrid%kc(c) >= k0loc .and. ugrid%kc(c) <= k1loc)
+        end do
+    end subroutine compute_owned_mask
 
 end module mpi_domain
