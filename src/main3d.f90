@@ -126,30 +126,26 @@ program FVM_Project_3D
         call MPI_Abort(MPI_COMM_WORLD, 1, ierr)
     end if
 
+    ! Local (windowed) block for every generator: at (nprocs_i,nprocs_j,
+    ! nprocs_k)=(1,1,1), decompose_1d gives iw0=1/iw1=Nx (no ghost margin,
+    ! no neighbor), so each call below reduces to the pre-Phase-5 call
+    ! exactly.
     if (gp%gridflag == 1) then
-        ! Local (windowed) block: at (nprocs_i,nprocs_j,nprocs_k)=(1,1,1),
-        ! decompose_1d gives iw0=1/iw1=Nx (no ghost margin, no neighbor),
-        ! so this reduces to calling square_grid exactly as before.
         call square_grid(grid2d, iw1_i-iw0_i+1, iw1_j-iw0_j+1, gp%Lx, gp%Ly, &
                          ftype_i, ftype_j, zn_i, zn_j, &
                          ioff=iw0_i-1, joff=iw0_j-1, Nx_global=gp%Nx, Ny_global=gp%Ny)
-    else
-        ! ramp_grid/cylinder_grid/flat_plate_grid aren't windowed yet
-        ! (Phase 5 Session 1 only touches the Sod/square_grid path) --
-        ! refuse to silently generate a wrong (duplicated, unwindowed)
-        ! grid per rank rather than produce bad physics.
-        if (dom%nprocs > 1) then
-            print *, 'ERROR: gridflag', gp%gridflag, ' does not yet support MPI decomposition (nprocs>1)'
-            call MPI_Abort(MPI_COMM_WORLD, 1, ierr)
-        end if
-        if (gp%gridflag == 2) then
-            call ramp_grid(grid2d, gp%Nx, gp%Ny, gp%Lx, gp%Ly, gp%rampangle, ftype_i, ftype_j, zn_i, zn_j)
-        elseif (gp%gridflag == 3) then
-            call cylinder_grid(grid2d, gp%Nx, gp%Ny, gp%Rcyl, gp%Rox, gp%Roy, gp%theta_cyl, &
-                               gp%stretchFactor, ftype_i, ftype_j, zn_i, zn_j)
-        elseif (gp%gridflag == 4) then
-            call flat_plate_grid(grid2d, gp%Nx, gp%Ny, gp%Lx, gp%Ly, gp%dy1, ftype_i, ftype_j, zn_i, zn_j)
-        end if
+    elseif (gp%gridflag == 2) then
+        call ramp_grid(grid2d, iw1_i-iw0_i+1, iw1_j-iw0_j+1, gp%Lx, gp%Ly, gp%rampangle, &
+                       ftype_i, ftype_j, zn_i, zn_j, &
+                       ioff=iw0_i-1, joff=iw0_j-1, Nx_global=gp%Nx, Ny_global=gp%Ny)
+    elseif (gp%gridflag == 3) then
+        call cylinder_grid(grid2d, iw1_i-iw0_i+1, iw1_j-iw0_j+1, gp%Rcyl, gp%Rox, gp%Roy, gp%theta_cyl, &
+                           gp%stretchFactor, ftype_i, ftype_j, zn_i, zn_j, &
+                           ioff=iw0_i-1, joff=iw0_j-1, Nx_global=gp%Nx, Ny_global=gp%Ny)
+    elseif (gp%gridflag == 4) then
+        call flat_plate_grid(grid2d, iw1_i-iw0_i+1, iw1_j-iw0_j+1, gp%Lx, gp%Ly, gp%dy1, &
+                             ftype_i, ftype_j, zn_i, zn_j, &
+                             ioff=iw0_i-1, joff=iw0_j-1, Nx_global=gp%Nx, Ny_global=gp%Ny)
     end if
 
     ! Rigid rotation about the origin (Sod tube-axis rotation, matching

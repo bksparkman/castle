@@ -151,16 +151,33 @@ contains
     !====================
     ! Ramp grid (bottom wall with a ramp)
     !====================
-    subroutine ramp_grid(grid, Nx, Ny, Lx, Ly, ramp_angle, ftype_i, ftype_j, zn_i, zn_j)
+    subroutine ramp_grid(grid, Nx, Ny, Lx, Ly, ramp_angle, ftype_i, ftype_j, zn_i, zn_j, &
+                          ioff, joff, Nx_global, Ny_global)
         type(GridType), intent(out) :: grid
+        ! Nx, Ny: LOCAL cell counts (see square_grid's ioff/Nx_global
+        ! comment for the general MPI-decomposition pattern). Unlike
+        ! square_grid, the y-node formula below interpolates by j's
+        ! FRACTION across the whole wall-normal extent, so a rank whose
+        ! local window doesn't reach the true wall still needs that
+        ! fraction computed against the GLOBAL j and GLOBAL Ny, not a
+        ! locally-relative one -- see the unified per-row formula below.
         integer, intent(in) :: Nx, Ny
         real(8), intent(in) :: Lx, Ly, ramp_angle
         real(8) :: dx, dy, rs, re, rampslope, rampmaxh
         integer :: i, j
         integer, allocatable, intent(out) :: ftype_i(:,:), ftype_j(:,:), zn_i(:,:), zn_j(:,:)
+        integer, intent(in), optional :: ioff, joff, Nx_global, Ny_global
+        integer :: ioff_, joff_, Nxg, Nyg
+        real(8), allocatable :: y_wall(:)
+        real(8) :: gfrac
 
-        dx = Lx / Nx
-        dy = Ly / Ny
+        ioff_ = 0;  if (present(ioff)) ioff_ = ioff
+        joff_ = 0;  if (present(joff)) joff_ = joff
+        Nxg = Nx;   if (present(Nx_global)) Nxg = Nx_global
+        Nyg = Ny;   if (present(Ny_global)) Nyg = Ny_global
+
+        dx = Lx / Nxg
+        dy = Ly / Nyg
         rs = Lx/3.0d0
         re = 2.0d0*Lx/3.0d0
         rampslope = tan(ramp_angle * atan(1.0d0)/45.0d0)  ! degrees to radians
@@ -179,33 +196,41 @@ contains
         grid%Nx = Nx
         grid%Ny = Ny
 
-        ! Node x positions
+        ! Node x positions (global i = ioff_ + i; reduces to (i-1)*dx
+        ! exactly when ioff_ = 0)
         do j = 1, Ny+1
             do i = 1, Nx+1
-                grid%x(i,j) = (i-1)*dx
+                grid%x(i,j) = (ioff_ + i - 1)*dx
             end do
         end do
 
-        ! Bottom wall ramp profile
+        ! Bottom wall ramp profile: a function of x only (x is already
+        ! global above), so this is correct for any i-window regardless
+        ! of whether this rank's j-window touches the true wall.
+        allocate(y_wall(Nx+1))
         do i = 1, Nx+1
             if (grid%x(i,1) < rs) then
-                grid%y(i,1) = 0.0d0
+                y_wall(i) = 0.0d0
             elseif (grid%x(i,1) <= re) then
-                grid%y(i,1) = rampslope*(grid%x(i,1)-rs)
+                y_wall(i) = rampslope*(grid%x(i,1)-rs)
             else
-                grid%y(i,1) = rampmaxh
+                y_wall(i) = rampmaxh
             end if
         end do
 
-        ! Top boundary (flat)
-        grid%y(:,Ny+1) = Ly
-
-        ! Interior points (linear in y)
-        do j = 2, Ny
+        ! All rows (including local j=1 and j=Ny+1) via one formula using
+        ! the GLOBAL row fraction gfrac = (global_j - 1)/Nyg -- reduces
+        ! exactly to the original wall/top/interior three-way split when
+        ! joff_=0 and Ny=Nyg (whole domain, no j-split): gfrac=0 at j=1
+        ! gives y=y_wall(i) bit-for-bit (1*x+0*Ly), gfrac=1 at j=Ny+1
+        ! gives y=Ly bit-for-bit (0*x+1*Ly).
+        do j = 1, Ny+1
+            gfrac = real(joff_ + j - 1, 8) / real(Nyg, 8)
             do i = 1, Nx+1
-                grid%y(i,j) = (1.0d0 - (j-1.0d0)/Ny)*grid%y(i,1) + ((j-1.0d0)/Ny)*Ly
+                grid%y(i,j) = (1.0d0 - gfrac)*y_wall(i) + gfrac*Ly
             end do
         end do
+        deallocate(y_wall)
 
         ! Cell centers
         do j = 1, Ny
@@ -263,16 +288,29 @@ contains
     !              right  = supersonic outflow (ftype 3)
     !              top    = supersonic far-field / outflow (ftype 3)
     !====================================================================
-    subroutine flat_plate_grid(grid, Nx, Ny, Lx, Ly, dy1, ftype_i, ftype_j, zn_i, zn_j)
+    subroutine flat_plate_grid(grid, Nx, Ny, Lx, Ly, dy1, ftype_i, ftype_j, zn_i, zn_j, &
+                                ioff, joff, Nx_global, Ny_global)
         type(GridType), intent(out) :: grid
+        ! Nx, Ny: LOCAL cell counts. The geometric wall-normal stretching
+        ! ratio rr is a property of the WHOLE wall-normal extent (solved
+        ! against Nyg below), not any one rank's window, so the full
+        ! GLOBAL node distribution is built first and then sliced to this
+        ! rank's local j-window -- same reasoning as ramp_grid's y_wall.
         integer, intent(in) :: Nx, Ny
         real(8), intent(in) :: Lx, Ly, dy1
         integer, allocatable, intent(out) :: ftype_i(:,:), ftype_j(:,:), zn_i(:,:), zn_j(:,:)
+        integer, intent(in), optional :: ioff, joff, Nx_global, Ny_global
         real(8) :: dx, rr, rlo, rhi, ssum
-        real(8) :: ydist(Ny+1)
+        real(8), allocatable :: ydist_global(:)
         integer :: i, j, it
+        integer :: ioff_, joff_, Nxg, Nyg
 
-        dx = Lx / Nx
+        ioff_ = 0;  if (present(ioff)) ioff_ = ioff
+        joff_ = 0;  if (present(joff)) joff_ = joff
+        Nxg = Nx;   if (present(Nx_global)) Nxg = Nx_global
+        Nyg = Ny;   if (present(Ny_global)) Nyg = Ny_global
+
+        dx = Lx / Nxg
 
         allocate(grid%x(Nx+1,Ny+1), grid%y(Nx+1,Ny+1))
         allocate(grid%xc(Nx,Ny), grid%yc(Nx,Ny), grid%vol(Nx,Ny))
@@ -280,15 +318,15 @@ contains
         allocate(zn_j(Nx,Ny+1), ftype_j(Nx,Ny+1))
         grid%Nx = Nx; grid%Ny = Ny
 
-        ! --- solve geometric ratio r so dy1*(r^Ny - 1)/(r - 1) = Ly ---
-        if (dy1*Ny >= Ly) then
+        ! --- solve geometric ratio r so dy1*(r^Nyg - 1)/(r - 1) = Ly ---
+        if (dy1*Nyg >= Ly) then
             rr = 1.0d0          ! requested first cell too large -> uniform
         else
             rlo = 1.0d0 + 1.0d-9
             rhi = 2.0d0
             do it = 1, 200
                 rr = 0.5d0*(rlo+rhi)
-                ssum = dy1*(rr**Ny - 1.0d0)/(rr - 1.0d0)
+                ssum = dy1*(rr**Nyg - 1.0d0)/(rr - 1.0d0)
                 if (ssum > Ly) then
                     rhi = rr
                 else
@@ -297,26 +335,29 @@ contains
             end do
         end if
 
-        ! --- wall-normal node distribution (clustered at j=1) ---
-        ydist(1) = 0.0d0
+        ! --- GLOBAL wall-normal node distribution (clustered at j=1) ---
+        allocate(ydist_global(Nyg+1))
+        ydist_global(1) = 0.0d0
         if (rr == 1.0d0) then
-            do j = 2, Ny+1
-                ydist(j) = Ly*real(j-1,8)/real(Ny,8)
+            do j = 2, Nyg+1
+                ydist_global(j) = Ly*real(j-1,8)/real(Nyg,8)
             end do
         else
-            do j = 2, Ny+1
-                ydist(j) = dy1*(rr**(j-1) - 1.0d0)/(rr - 1.0d0)
+            do j = 2, Nyg+1
+                ydist_global(j) = dy1*(rr**(j-1) - 1.0d0)/(rr - 1.0d0)
             end do
-            ydist(Ny+1) = Ly    ! pin top exactly
+            ydist_global(Nyg+1) = Ly    ! pin top exactly
         end if
 
-        ! --- nodes (same y-distribution in every column) ---
+        ! --- nodes (same y-distribution in every column); global j =
+        ! joff_ + j indexes into the global profile above ---
         do j = 1, Ny+1
             do i = 1, Nx+1
-                grid%x(i,j) = (i-1)*dx
-                grid%y(i,j) = ydist(j)
+                grid%x(i,j) = (ioff_ + i - 1)*dx
+                grid%y(i,j) = ydist_global(joff_ + j)
             end do
         end do
+        deallocate(ydist_global)
 
         ! --- cell centers + volumes (same triangle split as ramp_grid) ---
         do j = 1, Ny
@@ -364,15 +405,22 @@ contains
         !------------------------------------------------------------------
     ! Cylinder/elliptical-outer grid (fan of angle theta_deg, elliptical outer)
     !------------------------------------------------------------------
-    subroutine cylinder_grid(grid, Nx, Ny, R, Rout_x, Rout_y, theta_deg, stretchFactor, ftype_i, ftype_j, zn_i, zn_j)
+    subroutine cylinder_grid(grid, Nx, Ny, R, Rout_x, Rout_y, theta_deg, stretchFactor, ftype_i, ftype_j, zn_i, zn_j, &
+                              ioff, joff, Nx_global, Ny_global)
         implicit none
         type(GridType), intent(out) :: grid
-        integer, intent(in) :: Nx, Ny                 ! number of cells (i: angular, j: radial)
+        ! Nx, Ny: LOCAL cell counts (i: angular, j: radial). Both the
+        ! angular spacing and the radial stretching profile are properties
+        ! of the WHOLE span (dtheta over Nxg, radialR_x/y solved over
+        ! Nyg), not any one rank's window -- same "build the global 1D
+        ! profile, then slice/offset" reasoning as ramp_grid/flat_plate_grid.
+        integer, intent(in) :: Nx, Ny
         real(8), intent(in) :: R                      ! inner radius (m) - e.g., 0.10 for 10 cm
         real(8), intent(in) :: Rout_x, Rout_y         ! outer ellipse semi-axes (m)
         real(8), intent(in) :: theta_deg              ! angular span in degrees (e.g. 160.0d0)
         real(8), intent(in), optional :: stretchFactor ! radial stretching factor (>0), default 1.0 (linear)
         integer, allocatable, intent(out) :: ftype_i(:,:), ftype_j(:,:), zn_i(:,:), zn_j(:,:)
+        integer, intent(in), optional :: ioff, joff, Nx_global, Ny_global
 
         real(8) :: sf
         integer :: i, j
@@ -382,6 +430,12 @@ contains
         real(8) :: router_x_j, router_y_j
         real(8) :: eps
         real(8), allocatable :: radialR_x(:), radialR_y(:)
+        integer :: ioff_, joff_, Nxg, Nyg
+
+        ioff_ = 0;  if (present(ioff)) ioff_ = ioff
+        joff_ = 0;  if (present(joff)) joff_ = joff
+        Nxg = Nx;   if (present(Nx_global)) Nxg = Nx_global
+        Nyg = Ny;   if (present(Ny_global)) Nyg = Ny_global
 
         ! local node coordinates
         allocate(grid%x(Nx+1, Ny+1))
@@ -410,33 +464,35 @@ contains
 
         ! convert theta to radians and half-span
         theta_half = 0.5d0 * theta_deg * atan(1.0d0) * 4.0d0 / 180.0d0  ! theta_deg * pi/180 / 2
-        ! angular node spacing: i = 1 .. Nx+1
-        dtheta = (2.0d0 * theta_half) / real(Nx, kind=8)
+        ! angular node spacing over the GLOBAL span: i = 1 .. Nxg+1
+        dtheta = (2.0d0 * theta_half) / real(Nxg, kind=8)
 
-        ! Precompute radial elliptical semi-axes at each radial node (j = 1 .. Ny+1)
-        allocate(radialR_x(Ny+1), radialR_y(Ny+1))
+        ! Precompute GLOBAL radial elliptical semi-axes at each radial
+        ! node (j = 1 .. Nyg+1); sliced to this rank's local j-window
+        ! below via joff_, same reasoning as flat_plate_grid's ydist_global.
+        allocate(radialR_x(Nyg+1), radialR_y(Nyg+1))
 
         if (abs(sf - 1.0d0) < 1.0d-12) then
             ! linear interpolation from R to Rout_x / Rout_y
-            do j = 1, Ny+1
-                radialR_x(j) = R + (Rout_x - R) * real(j-1,kind=8) / real(Ny,kind=8)
-                radialR_y(j) = R + (Rout_y - R) * real(j-1,kind=8) / real(Ny,kind=8)
+            do j = 1, Nyg+1
+                radialR_x(j) = R + (Rout_x - R) * real(j-1,kind=8) / real(Nyg,kind=8)
+                radialR_y(j) = R + (Rout_y - R) * real(j-1,kind=8) / real(Nyg,kind=8)
             end do
         else
-            ! geometric stretching: R_xj = R + (Rout_x - R)*(sf**(j-1) - 1)/(sf**Ny - 1)
-            ! j=1 -> R (inner wall), j=Ny+1 -> Rout_x; spacing grows by sf per
+            ! geometric stretching: R_xj = R + (Rout_x - R)*(sf**(j-1) - 1)/(sf**Nyg - 1)
+            ! j=1 -> R (inner wall), j=Nyg+1 -> Rout_x; spacing grows by sf per
             ! layer, so cells cluster at the wall for sf > 1. (The previous
-            ! form 1 - sf**(Ny+1-j) put j=1 on the OUTER ellipse, opposite to
+            ! form 1 - sf**(Nyg+1-j) put j=1 on the OUTER ellipse, opposite to
             ! the linear branch, so the j=1 wall BC landed on the far field.)
-            rfrac_den = sf**real(Ny, kind=8) - 1.0d0
+            rfrac_den = sf**real(Nyg, kind=8) - 1.0d0
             if (abs(rfrac_den) < eps) then
                 ! fallback to linear if denominator too small
-                do j = 1, Ny+1
-                    radialR_x(j) = R + (Rout_x - R) * real(j-1,kind=8) / real(Ny,kind=8)
-                    radialR_y(j) = R + (Rout_y - R) * real(j-1,kind=8) / real(Ny,kind=8)
+                do j = 1, Nyg+1
+                    radialR_x(j) = R + (Rout_x - R) * real(j-1,kind=8) / real(Nyg,kind=8)
+                    radialR_y(j) = R + (Rout_y - R) * real(j-1,kind=8) / real(Nyg,kind=8)
                 end do
             else
-                do j = 1, Ny+1
+                do j = 1, Nyg+1
                     rfrac_num = sf**real(j-1, kind=8) - 1.0d0
                     radialR_x(j) = R + (Rout_x - R) * rfrac_num / rfrac_den
                     radialR_y(j) = R + (Rout_y - R) * rfrac_num / rfrac_den
@@ -444,13 +500,13 @@ contains
             end if
         end if
 
-        ! Build nodal coordinates: i -> angular nodes, j -> radial nodes
-        ! theta(i) = -theta_half + (i-1)*dtheta
+        ! Build nodal coordinates: i -> angular nodes, j -> radial nodes.
+        ! global i = ioff_+i, global j = joff_+j.
         do i = 1, Nx+1
-            theta = -theta_half + dtheta * real(i-1, kind=8)
+            theta = -theta_half + dtheta * real(ioff_ + i - 1, kind=8)
             do j = 1, Ny+1
-                router_x_j = radialR_x(j)
-                router_y_j = radialR_y(j)
+                router_x_j = radialR_x(joff_ + j)
+                router_y_j = radialR_y(joff_ + j)
                 ! elliptical radial mapping formula (C++): R_ij = (Rx*Ry) / sqrt(Rx^2*sin^2(theta) + Ry^2*cos^2(theta))
                 ! This yields a smooth elliptical outer contour when j = Ny+1.
                 R_ij = (router_x_j * router_y_j) / sqrt( (router_x_j*router_x_j)*(sin(theta)**2) + (router_y_j*router_y_j)*(cos(theta)**2) )
