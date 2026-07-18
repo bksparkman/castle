@@ -40,6 +40,16 @@ module input_params
         real(8) :: CFL_ser  = 0.0d0     ! > 0: residual-based CFL bound (SER), CFL <= CFL_ser*CFL*R1/Ri
     end type SolverParams
 
+    ! MPI process-grid shape (Phase 5 Session 1, 3D driver only). Each
+    ! direction is an independent run-time value -- (1,1,1) is the serial-
+    ! equivalent case. Optional in read_input so the 2D driver (main.f90),
+    ! which never runs under MPI, does not need to pass or care about this.
+    type MPIParams
+        integer :: nprocs_i = 1
+        integer :: nprocs_j = 1
+        integer :: nprocs_k = 1
+    end type MPIParams
+
     type FlowParams
         real(8) :: M        = 2.5d0
         real(8) :: gamma    = 1.4d0
@@ -156,13 +166,15 @@ contains
     ! line (argument 1). No argument -> keep the defaults above.
     ! Each namelist group is optional in the file.
     !----------------------------------------------------------------
-    subroutine read_input(gp, sp, fp)
+    subroutine read_input(gp, sp, fp, mp)
         type(GridParams),   intent(inout) :: gp
         type(SolverParams), intent(inout) :: sp
         type(FlowParams),   intent(inout) :: fp
+        type(MPIParams),    intent(inout), optional :: mp
 
         character(len=256) :: fname
         integer :: ios, iu
+        integer :: nprocs_i, nprocs_j, nprocs_k
 
         ! Local mirrors of the type components (namelists of plain
         ! variables are more portable than derived-type namelists).
@@ -183,6 +195,7 @@ contains
                               imeth, kmax_imp, CFL_max, CFL_growth, CFL_ser
         namelist /flow_nml/   M, gamma, r0, P0, visc_law, mu0, Prandtl, &
                               rhoL, uL, PL, rhoR, uR, PR, xsplit
+        namelist /mpi_nml/    nprocs_i, nprocs_j, nprocs_k
 
         ! Seed the locals with the current (default) values
         gridflag = gp%gridflag; Nx = gp%Nx; Ny = gp%Ny; Nz = gp%Nz
@@ -202,6 +215,11 @@ contains
         rhoL = fp%rhoL; uL = fp%uL; PL = fp%PL
         rhoR = fp%rhoR; uR = fp%uR; PR = fp%PR; xsplit = fp%xsplit
 
+        nprocs_i = 1; nprocs_j = 1; nprocs_k = 1
+        if (present(mp)) then
+            nprocs_i = mp%nprocs_i; nprocs_j = mp%nprocs_j; nprocs_k = mp%nprocs_k
+        end if
+
         call get_command_argument(1, fname)
         if (len_trim(fname) > 0) then
             open(newunit=iu, file=trim(fname), status='old', action='read', iostat=ios)
@@ -214,6 +232,8 @@ contains
             read(iu, nml=solver_nml, iostat=ios)
             rewind(iu)
             read(iu, nml=flow_nml, iostat=ios)
+            rewind(iu)
+            read(iu, nml=mpi_nml, iostat=ios)
             close(iu)
             print *, 'Input read from ', trim(fname)
         else
@@ -244,6 +264,10 @@ contains
         fp%visc_law = visc_law; fp%mu0 = mu0; fp%Prandtl = Prandtl
         fp%rhoL = rhoL; fp%uL = uL; fp%PL = PL
         fp%rhoR = rhoR; fp%uR = uR; fp%PR = PR; fp%xsplit = xsplit
+
+        if (present(mp)) then
+            mp%nprocs_i = nprocs_i; mp%nprocs_j = nprocs_j; mp%nprocs_k = nprocs_k
+        end if
 
     end subroutine read_input
 

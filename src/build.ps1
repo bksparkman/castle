@@ -9,6 +9,12 @@ $FC = "gfortran"
 $FFLAGS = @("-O2", "-ffree-line-length-none")
 $Build = "build"
 
+# MS-MPI SDK for mingw-w64/gfortran (Phase 5 Session 1), installed via
+# `pacman -S mingw-w64-x86_64-msmpi`. Only the 3D driver (main3d.f90) and
+# mpi_domain.f90 actually `use mpi`; the 2D driver stays MPI-free.
+$MPI_INC = "C:/msys64/mingw64/include"
+$MPI_LIB = "C:/msys64/mingw64/lib"
+
 # Order matters: each file only after the modules it "use"s.
 #   physics/mesh_types -> (no deps)
 #   geometry           -> (no deps)
@@ -49,21 +55,28 @@ $CommonSources = @(
 #   physics/viscflux3d -> physics/flux3d, physics/viscflux (module flux_viscous_3d)
 #   initial_cond3d     -> physics/flux3d (module initial_cond_3d)
 #   postpar3d          -> physics/flux3d, postpar (module postpar_3d)
+#   mpi_domain         -> `use mpi` only (module mpi_domain, Phase 5 Session 1
+#                          Cartesian communicator + 1D block decomposition)
 $Sources3D = @(
     "physics/grad_lsq3d.f90",
     "physics/muscl3d.f90",
     "physics/viscflux3d.f90",
     "initial_cond3d.f90",
-    "postpar3d.f90"
+    "postpar3d.f90",
+    "mpi_domain.f90"
 )
 
 New-Item -ItemType Directory -Force -Path $Build | Out-Null
 
-function Compile-One($f) {
+function Compile-One($f, [switch]$MPI) {
     Write-Host "  $f"
     $leaf = Split-Path $f -Leaf
     $obj = Join-Path $Build ($leaf -replace '\.f90$', '.o')
-    & $FC @FFLAGS -J $Build -I $Build -c $f -o $obj
+    if ($MPI) {
+        & $FC @FFLAGS -I $MPI_INC -J $Build -I $Build -c $f -o $obj
+    } else {
+        & $FC @FFLAGS -J $Build -I $Build -c $f -o $obj
+    }
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Compilation failed on $f" -ForegroundColor Red
         exit 1
@@ -91,14 +104,18 @@ Write-Host "Build succeeded -> fvm_solver.exe" -ForegroundColor Green
 Write-Host "Compiling 3D modules..."
 $Objects3D = @()
 foreach ($f in $Sources3D) {
-    $Objects3D += Compile-One $f
+    if ($f -eq "mpi_domain.f90") {
+        $Objects3D += Compile-One $f -MPI
+    } else {
+        $Objects3D += Compile-One $f
+    }
 }
 
 Write-Host "Compiling 3D driver..."
-$Main3DObj = Compile-One "main3d.f90"
+$Main3DObj = Compile-One "main3d.f90" -MPI
 
 Write-Host "Linking fvm_solver3d.exe..."
-& $FC @FFLAGS -J $Build -I $Build @CommonObjects @Objects3D $Main3DObj -o "fvm_solver3d.exe"
+& $FC @FFLAGS -J $Build -I $Build @CommonObjects @Objects3D $Main3DObj -o "fvm_solver3d.exe" -L $MPI_LIB -lmsmpi
 if ($LASTEXITCODE -ne 0) {
     Write-Host "Linking failed (fvm_solver3d.exe)" -ForegroundColor Red
     exit 1
