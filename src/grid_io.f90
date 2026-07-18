@@ -654,12 +654,17 @@ contains
 
     end subroutine unwrapgrid
 
-    subroutine unwrapgrid3d(grid3d, ugrid)
+    subroutine unwrapgrid3d(grid3d, ugrid, fname)
         implicit none
         type(Grid3DType), intent(in) :: grid3d
         type(grid_t), intent(out) :: ugrid
+        character(len=*), intent(in), optional :: fname
         integer :: i, j, k, global_index, Nx, Ny, Nz
         integer :: iu
+        character(len=256) :: fname_
+
+        fname_ = 'cell_indices_3d.dat'
+        if (present(fname)) fname_ = fname
 
         Nx = grid3d%Nx
         Ny = grid3d%Ny
@@ -688,7 +693,7 @@ contains
             end do
         end do
 
-        open(newunit=iu, file='cell_indices_3d.dat', status='replace', action='write')
+        open(newunit=iu, file=trim(fname_), status='replace', action='write')
         write(iu, '(A)') 'Global_Index    i    j    k    xc         yc        zc        vol'
         do global_index = 1, Nx*Ny*Nz
             write(iu,'(I6,3X,I3,3X,I3,3X,I3,3X,F10.5,3X,F10.5,3X,F10.5,3X,E12.4)') global_index, &

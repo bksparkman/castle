@@ -49,7 +49,10 @@ program FVM_Project_3D
     integer :: i0_i, i1_i, iw0_i, iw1_i
     integer :: i0_j, i1_j, iw0_j, iw1_j
     integer :: i0_k, i1_k, iw0_k, iw1_k
+    integer :: i0loc_i, i1loc_i, i0loc_j, i1loc_j, i0loc_k, i1loc_k
     integer :: ierr
+    character(len=16) :: rank_suffix
+    integer :: nel_owned
 
     integer, allocatable :: ftype_i(:,:), ftype_j(:,:), zn_i(:,:), zn_j(:,:)
     integer, allocatable :: ftype_i3(:,:,:), ftype_j3(:,:,:), ftype_k3(:,:,:)
@@ -85,6 +88,18 @@ program FVM_Project_3D
     call decompose_1d(gp%Nx, dom%dims(1), dom%coords(1), nhalo, i0_i, i1_i, iw0_i, iw1_i)
     call decompose_1d(gp%Ny, dom%dims(2), dom%coords(2), nhalo, i0_j, i1_j, iw0_j, iw1_j)
     call decompose_1d(gp%Nz, dom%dims(3), dom%coords(3), nhalo, i0_k, i1_k, iw0_k, iw1_k)
+
+    ! Owned range in LOCAL (window-relative) index terms -- ic/jc/kc as
+    ! stored by unwrapgrid3d are local to this rank's window, so ownership
+    ! is a window-relative bounds check, not a global one.
+    i0loc_i = i0_i - iw0_i + 1;  i1loc_i = i1_i - iw0_i + 1
+    i0loc_j = i0_j - iw0_j + 1;  i1loc_j = i1_j - iw0_j + 1
+    i0loc_k = i0_k - iw0_k + 1;  i1loc_k = i1_k - iw0_k + 1
+
+    ! Per-rank output filenames: empty suffix at nprocs==1 keeps every
+    ! filename byte-identical to the pre-Phase-5 serial driver.
+    rank_suffix = ''
+    if (dom%nprocs > 1) write(rank_suffix, '(A,I0)') '_r', dom%rank
 
     time     = 0.0d0
     CFL      = sp%CFL
@@ -149,7 +164,7 @@ program FVM_Project_3D
     call extrude_3d(grid2d, iw1_k-iw0_k+1, gp%Lz, ftype_i, ftype_j, zn_i, zn_j, &
                      grid3d, ftype_i3, ftype_j3, ftype_k3, zn_i3, zn_j3, zn_k3, &
                      koff=iw0_k-1, Nz_global=gp%Nz)
-    call unwrapgrid3d(grid3d, ugrid)
+    call unwrapgrid3d(grid3d, ugrid, fname='cell_indices_3d'//trim(rank_suffix)//'.dat')
     call faceinfo3d(grid3d, ugrid, face, zn_i3, zn_j3, zn_k3, ftype_i3, ftype_j3, ftype_k3)
     call gridconn3d(grid3d, ugrid, face, cconn)
     call faceconncart3d(grid3d, ugrid, face, fconn)
@@ -157,7 +172,17 @@ program FVM_Project_3D
     call lsq_grad_setup3d(ugrid, face, fconn, lsq3d)
 
     nel = ugrid%nel
-    print *, 'Number of cells = ', ugrid%nel
+    allocate(ugrid%owned(nel))
+    do i = 1, nel
+        ugrid%owned(i) = (ugrid%ic(i) >= i0loc_i .and. ugrid%ic(i) <= i1loc_i) .and. &
+                          (ugrid%jc(i) >= i0loc_j .and. ugrid%jc(i) <= i1loc_j) .and. &
+                          (ugrid%kc(i) >= i0loc_k .and. ugrid%kc(i) <= i1loc_k)
+    end do
+    nel_owned = count(ugrid%owned)
+
+    print *, 'Rank', dom%rank, ' of', dom%nprocs, ' coords=', dom%coords, &
+             ' owns global i=[', i0_i, ',', i1_i, ']'
+    print *, 'Number of cells = ', ugrid%nel, ' (owned =', nel_owned, ')'
     print *, 'Number of faces = ', ugrid%nff
     print *, 'Minimum cell volume is ', minval(ugrid%vol(:))
 
@@ -205,14 +230,14 @@ program FVM_Project_3D
     end if
 
     if (sp%probflag == 4) then
-        open(newunit=ke_unit, file='tg_ke3d.dat', status='replace', action='write')
+        open(newunit=ke_unit, file='tg_ke3d'//trim(rank_suffix)//'.dat', status='replace', action='write')
         write(ke_unit, '(A)') '# time    KE = sum 0.5*rho*|u|^2*vol    max|w|'
         write(ke_unit, '(3ES20.12)') time, total_ke(BigU), maxval(abs(BigU(4,:)/BigU(1,:)))
     end if
 
     call cons2prim3d(BigU, fp%gamma, ugrid, r, u, v, w, velmag, E, p, c, ho)
     Vprim(1,:) = r;  Vprim(2,:) = u;  Vprim(3,:) = v;  Vprim(4,:) = w;  Vprim(5,:) = p
-    call write_soln3d(ugrid, Vprim, time, 'U_init3d.dat')
+    call write_soln3d(ugrid, Vprim, time, 'U_init3d'//trim(rank_suffix)//'.dat')
 
     call setup_implicit_bc3d(ugrid, face, E_mat)
 
@@ -256,7 +281,12 @@ program FVM_Project_3D
 
         call update_solution(BigU, flux, ugrid, face, fconn, duex)
 
+        ! Ghost cells' duex is real (accumulated by the same face loop as
+        ! everyone else's), but a ghost cell's OWN residual isn't this
+        ! rank's to report -- only owned cells feed the convergence norms
+        ! below (mirrors the update-application restriction further down).
         do i = 1, nel
+            if (.not. ugrid%owned(i)) cycle
             rho_residual(i) = rho_residual(i) + duex(1,i)**2 / ugrid%vol(i)
         end do
         rho_residual_L2(iter) = sqrt(sum(rho_residual))
@@ -273,7 +303,7 @@ program FVM_Project_3D
         block
             integer :: keq
             do keq = 1, ne3d
-                res_eq(keq) = sqrt(sum(duex(keq,:)**2 / ugrid%vol(:)))
+                res_eq(keq) = sqrt(sum(duex(keq,:)**2 / ugrid%vol(:), mask=ugrid%owned))
             end do
             if (iter <= 10) res_ref(:) = max(res_ref(:), res_eq(:))
             ! Equations whose reference residual is negligible next to
@@ -287,8 +317,17 @@ program FVM_Project_3D
             end do
         end block
 
+        ! Ghost cells are never updated here -- their state is this rank's
+        ! copy of a neighbor rank's owned cell, refreshed by halo exchange
+        ! (Phase 5 Session 1 step 5), not by locally-accumulated flux
+        ! residual. A ghost cell's duex above is real (its faces got a
+        ! genuine flux from real geometry+state) but only reflects HALF
+        ! its true stencil (the far side, into the neighbor rank's own
+        ! interior, was never assembled here), so applying it locally
+        ! would silently corrupt that cell.
         if (sp%tflag == 1) then
             do i = 1, nel
+                if (.not. ugrid%owned(i)) cycle
                 BigU(:,i) = BigU(:,i) + dt / ugrid%vol(i) * duex(:,i)
             end do
 
@@ -298,12 +337,27 @@ program FVM_Project_3D
             else
                 call dplr_lines(ugrid, face, fconn, cconn, ne3d, Ap, Am, E_mat, dt, sp%kmax_imp, duex, deltaU)
             end if
-            BigU(:,:) = BigU(:,:) + deltaU(:,:)
+            do i = 1, nel
+                if (.not. ugrid%owned(i)) cycle
+                BigU(:,i) = BigU(:,i) + deltaU(:,i)
+            end do
 
         elseif (sp%tflag == 3) then
             ! SSP-RK3 (Shu-Osher 1988); duex already holds L(BigU^n).
+            ! Ghost cells of the intermediate stages BigU1/BigU2 are frozen
+            ! at the previous stage's value (rather than left unwritten --
+            ! these arrays are allocated once and reused every iteration,
+            ! so an unwritten ghost entry would be a stale/garbage read by
+            ! the flux calls just below, not just an inert unused value).
+            ! Real cross-rank RK-stage coupling needs a halo exchange per
+            ! stage, which is step 5's job; this keeps step 4 well-defined
+            ! in the meantime.
             do i = 1, nel
-                BigU1(:,i) = BigU(:,i) + dt / ugrid%vol(i) * duex(:,i)
+                if (ugrid%owned(i)) then
+                    BigU1(:,i) = BigU(:,i) + dt / ugrid%vol(i) * duex(:,i)
+                else
+                    BigU1(:,i) = BigU(:,i)
+                end if
             end do
 
             call set_bc_ghost3d(ugrid, face, fconn, BigU1, fp%gamma, BigU_ghost, fp%M, fp%r0, fp%P0, fp%T0)
@@ -312,7 +366,11 @@ program FVM_Project_3D
             call add_viscous(BigU1)
             call update_solution(BigU1, flux, ugrid, face, fconn, duex)
             do i = 1, nel
-                BigU2(:,i) = 0.75d0*BigU(:,i) + 0.25d0*BigU1(:,i) + 0.25d0*dt/ugrid%vol(i)*duex(:,i)
+                if (ugrid%owned(i)) then
+                    BigU2(:,i) = 0.75d0*BigU(:,i) + 0.25d0*BigU1(:,i) + 0.25d0*dt/ugrid%vol(i)*duex(:,i)
+                else
+                    BigU2(:,i) = BigU1(:,i)
+                end if
             end do
 
             call set_bc_ghost3d(ugrid, face, fconn, BigU2, fp%gamma, BigU_ghost, fp%M, fp%r0, fp%P0, fp%T0)
@@ -321,6 +379,7 @@ program FVM_Project_3D
             call add_viscous(BigU2)
             call update_solution(BigU2, flux, ugrid, face, fconn, duex)
             do i = 1, nel
+                if (.not. ugrid%owned(i)) cycle
                 BigU(:,i) = (1.0d0/3.0d0)*BigU(:,i) + (2.0d0/3.0d0)*BigU2(:,i) &
                         + (2.0d0/3.0d0)*dt/ugrid%vol(i)*duex(:,i)
             end do
@@ -348,17 +407,26 @@ program FVM_Project_3D
 
     call cons2prim3d(BigU, fp%gamma, ugrid, r, u, v, w, velmag, E, p, c, ho)
     Vprim(1,:) = r;  Vprim(2,:) = u;  Vprim(3,:) = v;  Vprim(4,:) = w;  Vprim(5,:) = p
-    call write_soln3d(ugrid, Vprim, time, 'U_final3d.dat')
-    call write_tecplot_bin3d(ugrid, Vprim, gp%Nx, gp%Ny, gp%Nz, time, 'full3D.plt')
-    call write_tecplot_slice3d(ugrid, Vprim, gp%Nx, gp%Ny, gp%Nz, time, 'symplane.plt')
+    call write_soln3d(ugrid, Vprim, time, 'U_final3d'//trim(rank_suffix)//'.dat')
+    ! write_tecplot_bin3d/slice3d's IMax/JMax/KMax (gp%Nx/Ny/Nz, the GLOBAL
+    ! counts) no longer match this rank's local ugrid%nel once nprocs>1 --
+    ! multi-rank Tecplot output is not wired up this session (only the
+    ! plain-text write_soln3d + the acceptance-gate comparison below need
+    ! to be correct for the Sod validation), so skip it under decomposition
+    ! rather than write a mismatched/misleading .plt file.
+    if (dom%nprocs == 1) then
+        call write_tecplot_bin3d(ugrid, Vprim, gp%Nx, gp%Ny, gp%Nz, time, 'full3D.plt')
+        call write_tecplot_slice3d(ugrid, Vprim, gp%Nx, gp%Ny, gp%Nz, time, 'symplane.plt')
+    end if
 
     if (sp%probflag == 0 .and. unsteady) then
         call compare_sod3d(ugrid, Vprim, time, fp%xsplit, fp%gamma, &
-                           fp%rhoL, fp%uL, fp%PL, fp%rhoR, fp%uR, fp%PR, 'sod_profile3d.dat')
+                           fp%rhoL, fp%uL, fp%PL, fp%rhoR, fp%uR, fp%PR, &
+                           'sod_profile3d'//trim(rank_suffix)//'.dat')
     end if
 
     print *, 'Simulation complete! (3D)'
-    print *, 'Final solution: U_final3d.dat, full3D.plt, symplane.plt'
+    print *, 'Final solution: U_final3d'//trim(rank_suffix)//'.dat'
 
     call mpi_domain_teardown(dom)
     call MPI_Finalize(ierr)

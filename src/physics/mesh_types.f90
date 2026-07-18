@@ -45,6 +45,13 @@ module mesh_types
         real(8), allocatable :: xce(:,:)   ! (3,nel): cell centroid; row 3 (z) is 0 for 2D grids
         real(8), allocatable :: vol(:)     ! (nel): cell volumes
         integer, allocatable :: ic(:), jc(:), kc(:) ! (nel): i,j,k indices of cells; kc==1 for 2D
+        ! MPI ghost cells (Phase 5 Session 1, SPINS-only): owned(c) is
+        ! .true. for cells this rank is responsible for updating, .false.
+        ! for ghost cells whose state comes from halo exchange with a
+        ! neighbor rank. Unallocated in the single-rank/serial case (every
+        ! consumer must be written to treat "not allocated" the same as
+        ! "all owned", matching the pre-Phase-5 behavior).
+        logical, allocatable :: owned(:)
     end type grid_t
 
     type :: face_t
