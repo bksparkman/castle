@@ -50,16 +50,35 @@ contains
     !====================
     ! Uniform square grid
     !====================
-    subroutine square_grid(grid, Nx, Ny, Lx, Ly, ftype_i, ftype_j, zn_i, zn_j)
+    subroutine square_grid(grid, Nx, Ny, Lx, Ly, ftype_i, ftype_j, zn_i, zn_j, &
+                            ioff, joff, Nx_global, Ny_global)
         type(GridType), intent(out) :: grid
+        ! Nx, Ny: LOCAL cell counts (a rank's windowed block under MPI
+        ! decomposition; the whole domain when called as before). Lx, Ly
+        ! stay the GLOBAL domain length in both cases.
         integer, intent(in) :: Nx, Ny
         real(8), intent(in) :: Lx, Ly
         real(8) :: dx, dy
         integer :: i, j
         integer, allocatable, intent(out ):: ftype_i(:,:), ftype_j(:,:), zn_i(:,:), zn_j(:,:)
+        ! MPI decomposition (Phase 5 Session 1): ioff/joff is this block's
+        ! global cell-index offset (0-based, so global i = ioff + local i),
+        ! Nx_global/Ny_global is the domain's true cell count, used for the
+        ! dx/dy spacing basis so adjacent ranks' shared-boundary node
+        ! coordinates land on the identical value. All default to the
+        ! single-block/serial case (ioff=joff=0, Nx_global=Nx, Ny_global=Ny),
+        ! which reduces the formulas below to exactly the original
+        ! (i-1)*dx / (j-1)*dy -- byte-identical to pre-Phase-5 behavior.
+        integer, intent(in), optional :: ioff, joff, Nx_global, Ny_global
+        integer :: ioff_, joff_, Nxg, Nyg
 
-        dx = Lx / Nx
-        dy = Ly / Ny
+        ioff_ = 0;  if (present(ioff)) ioff_ = ioff
+        joff_ = 0;  if (present(joff)) joff_ = joff
+        Nxg = Nx;   if (present(Nx_global)) Nxg = Nx_global
+        Nyg = Ny;   if (present(Ny_global)) Nyg = Ny_global
+
+        dx = Lx / Nxg
+        dy = Ly / Nyg
 
         allocate(grid%x(Nx+1, Ny+1))
         allocate(grid%y(Nx+1, Ny+1))
@@ -74,11 +93,12 @@ contains
         grid%Nx = Nx
         grid%Ny = Ny
 
-        ! Node coordinates
+        ! Node coordinates (global i = ioff_ + i; reduces to (i-1)*dx
+        ! exactly when ioff_ = 0)
         do j = 1, Ny+1
             do i = 1, Nx+1
-                grid%x(i,j) = (i-1)*dx
-                grid%y(i,j) = (j-1)*dy
+                grid%x(i,j) = (ioff_ + i - 1)*dx
+                grid%y(i,j) = (joff_ + j - 1)*dy
             end do
         end do
 
@@ -505,22 +525,29 @@ contains
     ! symmetry condition for a one-cell-thick 3D mesh.
     !====================================================================
     subroutine extrude_3d(grid2d, Nz, Lz, ftype_i2d, ftype_j2d, zn_i2d, zn_j2d, &
-                           grid3d, ftype_i3d, ftype_j3d, ftype_k3d, zn_i3d, zn_j3d, zn_k3d)
+                           grid3d, ftype_i3d, ftype_j3d, ftype_k3d, zn_i3d, zn_j3d, zn_k3d, &
+                           koff, Nz_global)
         implicit none
         type(GridType), intent(in) :: grid2d
+        ! Nz: LOCAL k-window cell count (see square_grid's ioff/Nx_global
+        ! comment -- same MPI-decomposition pattern, k instead of i/j).
         integer, intent(in) :: Nz
         real(8), intent(in) :: Lz
         integer, intent(in) :: ftype_i2d(:,:), ftype_j2d(:,:), zn_i2d(:,:), zn_j2d(:,:)
         type(Grid3DType), intent(out) :: grid3d
         integer, allocatable, intent(out) :: ftype_i3d(:,:,:), ftype_j3d(:,:,:), ftype_k3d(:,:,:)
         integer, allocatable, intent(out) :: zn_i3d(:,:,:), zn_j3d(:,:,:), zn_k3d(:,:,:)
+        integer, intent(in), optional :: koff, Nz_global
 
         integer :: Nx, Ny, i, j, k
         real(8) :: dz
+        integer :: koff_, Nzg
 
         Nx = grid2d%Nx
         Ny = grid2d%Ny
-        dz = Lz / Nz
+        koff_ = 0;  if (present(koff)) koff_ = koff
+        Nzg = Nz;   if (present(Nz_global)) Nzg = Nz_global
+        dz = Lz / Nzg
 
         allocate(grid3d%x(Nx+1,Ny+1,Nz+1), grid3d%y(Nx+1,Ny+1,Nz+1), grid3d%z(Nx+1,Ny+1,Nz+1))
         allocate(grid3d%xc(Nx,Ny,Nz), grid3d%yc(Nx,Ny,Nz), grid3d%zc(Nx,Ny,Nz), grid3d%vol(Nx,Ny,Nz))
@@ -532,7 +559,7 @@ contains
                 do i = 1, Nx+1
                     grid3d%x(i,j,k) = grid2d%x(i,j)
                     grid3d%y(i,j,k) = grid2d%y(i,j)
-                    grid3d%z(i,j,k) = (k-1)*dz
+                    grid3d%z(i,j,k) = (koff_ + k - 1)*dz
                 end do
             end do
         end do

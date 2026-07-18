@@ -19,6 +19,8 @@
 ! port of every 2D case.
 !======================================================================
 program FVM_Project_3D
+    use mpi
+    use mpi_domain
     use grid_io
     use input_params
     use initial_cond_3d
@@ -40,6 +42,14 @@ program FVM_Project_3D
     type(face_conn_t)     :: fconn
     type(grad_work3d_t)   :: lsq3d
     integer :: nel
+
+    ! MPI domain decomposition (Phase 5 Session 1)
+    type(mpi_domain_t)  :: dom
+    type(MPIParams)     :: mp
+    integer :: i0_i, i1_i, iw0_i, iw1_i
+    integer :: i0_j, i1_j, iw0_j, iw1_j
+    integer :: i0_k, i1_k, iw0_k, iw1_k
+    integer :: ierr
 
     integer, allocatable :: ftype_i(:,:), ftype_j(:,:), zn_i(:,:), zn_j(:,:)
     integer, allocatable :: ftype_i3(:,:,:), ftype_j3(:,:,:), ftype_k3(:,:,:)
@@ -68,7 +78,13 @@ program FVM_Project_3D
     real(8)              :: th, ct, st, xr, yr
     integer              :: ke_unit
 
-    call read_input(gp, sp, fp)
+    call MPI_Init(ierr)
+    call read_input(gp, sp, fp, mp)
+    call mpi_domain_setup(dom, mp%nprocs_i, mp%nprocs_j, mp%nprocs_k)
+
+    call decompose_1d(gp%Nx, dom%dims(1), dom%coords(1), nhalo, i0_i, i1_i, iw0_i, iw1_i)
+    call decompose_1d(gp%Ny, dom%dims(2), dom%coords(2), nhalo, i0_j, i1_j, iw0_j, iw1_j)
+    call decompose_1d(gp%Nz, dom%dims(3), dom%coords(3), nhalo, i0_k, i1_k, iw0_k, iw1_k)
 
     time     = 0.0d0
     CFL      = sp%CFL
@@ -78,14 +94,29 @@ program FVM_Project_3D
     res_ref(:) = 0.0d0
 
     if (gp%gridflag == 1) then
-        call square_grid(grid2d, gp%Nx, gp%Ny, gp%Lx, gp%Ly, ftype_i, ftype_j, zn_i, zn_j)
-    elseif (gp%gridflag == 2) then
-        call ramp_grid(grid2d, gp%Nx, gp%Ny, gp%Lx, gp%Ly, gp%rampangle, ftype_i, ftype_j, zn_i, zn_j)
-    elseif (gp%gridflag == 3) then
-        call cylinder_grid(grid2d, gp%Nx, gp%Ny, gp%Rcyl, gp%Rox, gp%Roy, gp%theta_cyl, &
-                           gp%stretchFactor, ftype_i, ftype_j, zn_i, zn_j)
-    elseif (gp%gridflag == 4) then
-        call flat_plate_grid(grid2d, gp%Nx, gp%Ny, gp%Lx, gp%Ly, gp%dy1, ftype_i, ftype_j, zn_i, zn_j)
+        ! Local (windowed) block: at (nprocs_i,nprocs_j,nprocs_k)=(1,1,1),
+        ! decompose_1d gives iw0=1/iw1=Nx (no ghost margin, no neighbor),
+        ! so this reduces to calling square_grid exactly as before.
+        call square_grid(grid2d, iw1_i-iw0_i+1, iw1_j-iw0_j+1, gp%Lx, gp%Ly, &
+                         ftype_i, ftype_j, zn_i, zn_j, &
+                         ioff=iw0_i-1, joff=iw0_j-1, Nx_global=gp%Nx, Ny_global=gp%Ny)
+    else
+        ! ramp_grid/cylinder_grid/flat_plate_grid aren't windowed yet
+        ! (Phase 5 Session 1 only touches the Sod/square_grid path) --
+        ! refuse to silently generate a wrong (duplicated, unwindowed)
+        ! grid per rank rather than produce bad physics.
+        if (dom%nprocs > 1) then
+            print *, 'ERROR: gridflag', gp%gridflag, ' does not yet support MPI decomposition (nprocs>1)'
+            call MPI_Abort(MPI_COMM_WORLD, 1, ierr)
+        end if
+        if (gp%gridflag == 2) then
+            call ramp_grid(grid2d, gp%Nx, gp%Ny, gp%Lx, gp%Ly, gp%rampangle, ftype_i, ftype_j, zn_i, zn_j)
+        elseif (gp%gridflag == 3) then
+            call cylinder_grid(grid2d, gp%Nx, gp%Ny, gp%Rcyl, gp%Rox, gp%Roy, gp%theta_cyl, &
+                               gp%stretchFactor, ftype_i, ftype_j, zn_i, zn_j)
+        elseif (gp%gridflag == 4) then
+            call flat_plate_grid(grid2d, gp%Nx, gp%Ny, gp%Lx, gp%Ly, gp%dy1, ftype_i, ftype_j, zn_i, zn_j)
+        end if
     end if
 
     ! Rigid rotation about the origin (Sod tube-axis rotation, matching
@@ -115,8 +146,9 @@ program FVM_Project_3D
         end block
     end if
 
-    call extrude_3d(grid2d, gp%Nz, gp%Lz, ftype_i, ftype_j, zn_i, zn_j, &
-                     grid3d, ftype_i3, ftype_j3, ftype_k3, zn_i3, zn_j3, zn_k3)
+    call extrude_3d(grid2d, iw1_k-iw0_k+1, gp%Lz, ftype_i, ftype_j, zn_i, zn_j, &
+                     grid3d, ftype_i3, ftype_j3, ftype_k3, zn_i3, zn_j3, zn_k3, &
+                     koff=iw0_k-1, Nz_global=gp%Nz)
     call unwrapgrid3d(grid3d, ugrid)
     call faceinfo3d(grid3d, ugrid, face, zn_i3, zn_j3, zn_k3, ftype_i3, ftype_j3, ftype_k3)
     call gridconn3d(grid3d, ugrid, face, cconn)
@@ -327,6 +359,9 @@ program FVM_Project_3D
 
     print *, 'Simulation complete! (3D)'
     print *, 'Final solution: U_final3d.dat, full3D.plt, symplane.plt'
+
+    call mpi_domain_teardown(dom)
+    call MPI_Finalize(ierr)
 
 contains
 

@@ -29,6 +29,17 @@ module mesh_types
     ! EOS T = P/(rho*Rgas) (was hardcoded as 287 in several places).
     real(8), parameter, public :: Rgas = 287.0d0
 
+    ! MPI ghost-cell layer depth (Phase 5 Session 1), SPINS-only (PINUS's
+    ! future unstructured parallelization will use its own connectivity-
+    ! based halo, not a fixed depth). Sized for the LSQ gradient's 1-ring
+    ! stencil (grad_lsq3d.f90): a rank-boundary-adjacent owned cell's
+    ! gradient needs its ghost neighbors' state (depth 1), and MUSCL
+    ! reconstruction at that boundary face needs THAT gradient, which in
+    ! turn needs the ghost cell's own 1-ring neighbors (depth 2) to be
+    ! correctly computed -- so nhalo=2 gives one full layer of correctly-
+    ! computed halo gradients, not just correctly-halo-exchanged state.
+    integer, parameter, public :: nhalo = 2
+
     type :: grid_t
         integer :: nn, nff, nel, nif, nbf
         real(8), allocatable :: xce(:,:)   ! (3,nel): cell centroid; row 3 (z) is 0 for 2D grids

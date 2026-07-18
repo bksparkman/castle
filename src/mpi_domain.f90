@@ -85,4 +85,37 @@ contains
         call MPI_Comm_free(dom%comm_cart, ierr)
     end subroutine mpi_domain_teardown
 
+    !------------------------------------------------------------------
+    ! Split one logical direction's global cell range 1..N_global into
+    ! `nprocs` contiguous, as-equal-as-possible blocks (the first
+    ! mod(N_global,nprocs) ranks get one extra cell), and return this
+    ! rank's owned range [i0_owned,i1_owned] plus that range widened by
+    ! an nhalo-deep margin on each side that has a neighbor -- [iw0,iw1]
+    ! -- clamped to the global domain. No MPI calls: nprocs/coord fully
+    ! determine the answer, so this is called once per direction (i,j,k)
+    ! with that direction's dom%dims/coords component.
+    !------------------------------------------------------------------
+    subroutine decompose_1d(N_global, nprocs, coord, nhalo, i0_owned, i1_owned, iw0, iw1)
+        integer, intent(in)  :: N_global, nprocs, coord, nhalo
+        integer, intent(out) :: i0_owned, i1_owned, iw0, iw1
+        integer :: base, rem, nlo_ghost, nhi_ghost
+
+        base = N_global / nprocs
+        rem  = mod(N_global, nprocs)
+
+        if (coord < rem) then
+            i0_owned = coord * (base+1) + 1
+            i1_owned = i0_owned + base
+        else
+            i0_owned = rem*(base+1) + (coord-rem)*base + 1
+            i1_owned = i0_owned + base - 1
+        end if
+
+        nlo_ghost = 0;  if (coord > 0)         nlo_ghost = nhalo
+        nhi_ghost = 0;  if (coord < nprocs-1)  nhi_ghost = nhalo
+
+        iw0 = max(1,        i0_owned - nlo_ghost)
+        iw1 = min(N_global, i1_owned + nhi_ghost)
+    end subroutine decompose_1d
+
 end module mpi_domain
