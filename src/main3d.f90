@@ -21,6 +21,7 @@
 program FVM_Project_3D
     use mpi
     use mpi_domain
+    use halo_exchange
     use grid_io
     use input_params
     use initial_cond_3d
@@ -107,6 +108,23 @@ program FVM_Project_3D
     laststep = .false.
     res_min  = -1.0d0
     res_ref(:) = 0.0d0
+
+    ! The non-unsteady (steady-state) exit test below is res_ratio<1e-6,
+    ! a per-rank-LOCAL convergence measure -- unlike dt (now globally
+    ! MPI_MIN'd every iteration above), it is not reduced across ranks.
+    ! Under decomposition, different ranks could cross that threshold on
+    ! different iterations, so one rank would exit this loop while
+    ! another keeps looping and blocks forever on the next iteration's
+    ! halo_exchange_3d, waiting for a partner that already left -- the
+    ! same deadlock class the dt fix above addresses, just on the other
+    ! exit path. Sod (this session's only decomposition-tested case) is
+    ! always unsteady (t_end>0) and never reaches this branch, so block
+    ! it explicitly rather than leave an untested deadlock for whoever
+    ! next runs a steady-state case under nprocs>1.
+    if (.not. unsteady .and. dom%nprocs > 1) then
+        print *, 'ERROR: steady-state (t_end<=0) convergence exit is not yet MPI-safe (nprocs>1)'
+        call MPI_Abort(MPI_COMM_WORLD, 1, ierr)
+    end if
 
     if (gp%gridflag == 1) then
         ! Local (windowed) block: at (nprocs_i,nprocs_j,nprocs_k)=(1,1,1),
@@ -241,6 +259,12 @@ program FVM_Project_3D
     print *, '-------     ------------     ------------     --------     -------------     ------------'
 
     do iter = 1, sp%nstop
+        ! Refresh ghost cells from each neighbor rank's current owned
+        ! state before this iteration's flux/timestep computation reads
+        ! them. A no-op when dom%nprocs==1 (all directions' neighbors are
+        ! MPI_PROC_NULL, so halo_exchange_1dir's guards skip every side).
+        call halo_exchange_3d(ugrid, dom, ne3d, BigU)
+
         BigU_old(:,:) = BigU(:,:)
         rho_residual(:) = 0.0d0
 
@@ -254,6 +278,22 @@ program FVM_Project_3D
 
         call compute_timestep3d(CFL, fp%gamma, BigU, dt, ugrid, face, fconn, &
                                 sp%ivisc, fp%visc_law, fp%mu0, fp%Prandtl)
+        ! compute_timestep3d's minval is over this rank's local cells only
+        ! (owned + ghost); every rank must advance by the same GLOBAL dt or
+        ! `time`/laststep desync across ranks -- besides being physically
+        ! wrong, that desync is a deadlock waiting to happen: whichever
+        ! rank reaches t_end first exits this loop while the other, still
+        ! short of t_end under its own slightly different dt, loops again
+        ! and blocks on halo_exchange_3d waiting for a partner that already
+        ! left. Ghost cells' contribution to the local minval doesn't need
+        ! excluding here: halo_exchange_3d above made them exact duplicates
+        ! of the owning rank's current value, so this MPI_MIN recovers
+        ! exactly the same global minimum serial's single array would.
+        block
+            real(8) :: dt_local
+            dt_local = dt
+            call MPI_Allreduce(dt_local, dt, 1, MPI_DOUBLE_PRECISION, MPI_MIN, dom%comm_cart, ierr)
+        end block
 
         if (unsteady .and. (time + dt >= sp%t_end)) then
             dt = sp%t_end - time
@@ -354,6 +394,7 @@ program FVM_Project_3D
                     BigU1(:,i) = BigU(:,i)
                 end if
             end do
+            call halo_exchange_3d(ugrid, dom, ne3d, BigU1)
 
             call set_bc_ghost3d(ugrid, face, fconn, BigU1, fp%gamma, BigU_ghost, fp%M, fp%r0, fp%P0, fp%T0)
             call MUSCL_reconstruct_3d(BigU1, BigU_ghost, ugrid, face, fconn, lsq3d, UL, UR, sp%lim, sp%iflux)
@@ -367,6 +408,7 @@ program FVM_Project_3D
                     BigU2(:,i) = BigU1(:,i)
                 end if
             end do
+            call halo_exchange_3d(ugrid, dom, ne3d, BigU2)
 
             call set_bc_ghost3d(ugrid, face, fconn, BigU2, fp%gamma, BigU_ghost, fp%M, fp%r0, fp%P0, fp%T0)
             call MUSCL_reconstruct_3d(BigU2, BigU_ghost, ugrid, face, fconn, lsq3d, UL, UR, sp%lim, sp%iflux)
@@ -421,7 +463,11 @@ program FVM_Project_3D
     end if
 
     print *, 'Simulation complete! (3D)'
-    print *, 'Final solution: U_final3d'//trim(rank_suffix)//'.dat'
+    if (dom%nprocs == 1) then
+        print *, 'Final solution: U_final3d.dat, full3D.plt, symplane.plt'
+    else
+        print *, 'Final solution: U_final3d'//trim(rank_suffix)//'.dat'
+    end if
 
     call mpi_domain_teardown(dom)
     call MPI_Finalize(ierr)
